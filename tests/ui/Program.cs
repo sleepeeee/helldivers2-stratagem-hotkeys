@@ -14,6 +14,15 @@ static class U
 {
     const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
     static object Call(object o, string m, params object[] a) => o.GetType().GetMethod(m, F).Invoke(o, a);
+    static Img Open(string name)
+    {
+        var f = new FormatConvertedBitmap(BitmapFrame.Create(new Uri(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "frames", name)), BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad), PixelFormats.Rgb24, null, 0);
+        var raw = new byte[f.PixelWidth * f.PixelHeight * 3];
+        f.CopyPixels(raw, f.PixelWidth * 3, 0);
+        var r = new Img(f.PixelWidth, f.PixelHeight);
+        for (int i = 0; i < raw.Length; i++) r.P[i] = raw[i];
+        return r;
+    }
     static void Test()
     {
         void Is(bool ok, string n) => Console.WriteLine((ok ? "過 " : "★沒過 ") + n);
@@ -41,6 +50,10 @@ static class U
         Is(br.Cells[0].Now?.Code == "LDRLDUU" && br.Cells[2].Now?.Code == "DDLUU", "自己選的焚燒者FRV：用一般指令；強化給的反坦克用另一組");
         Is(Data.Icons == 122 && Data.All.Select(q => q.Code).Distinct().Count() == Data.All.Length && Data.Thumb(Data.Find("焚燒者FRV（強化）")) == Data.Thumb(Data.Find("焚燒者FRV")), "每個戰備的指令都不重複，圖示共用");
         br.Dispose(); be.Dispose();
+        // 玩家的真畫面（2560×1440，畫面比較亮）：以前「軌道精準攻擊」「飛鷹機槍掃射」認不出來
+        var card = new Recog().ReadCard(Open("card_bright.png"), 70, 1029, 1440);
+        Is(card != null && string.Join("、", card.Mine.Select(q => q.State == Seen.Known ? Data.All[q.Id].Name : "?")) == "軌道精準攻擊、飛鷹機槍掃射、軌道雷射、軌道毒氣攻擊"
+            && card.Mine.All(q => q.Score > 0.93f) && card.Mission.Contains(Data.Find("禿鷹凝固汽油彈幕").Id), "真畫面：4 個自選和任務給的都認對　" + card);
         // 任務中的選單怎麼用
         int I(string n) => Data.Find(n).Id;
         Slot Kn(string n) => new Slot { State = Seen.Known, Id = I(n) };

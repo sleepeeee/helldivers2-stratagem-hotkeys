@@ -43,8 +43,8 @@ namespace HD2Hotkeys
         const float Clear = 0.10f, OwnOdd = 45, MisOdd = 42, Alone = 0.25f, AloneOdd = 68; // Alone：遠遠贏過第二名時，小塊可以寬一點。 選戰備畫面更嚴：最不像的那一小塊也不能差太多，沒看過的新戰備才會留空
         const float CardMin = 0.65f, EmptyMax = 0.40f;   // 真截圖的空格約 0.24，沒看過的圖示約 0.54
         const float RowMin = 0.55f, RowFloor = 0.30f, AnchorMin = 0.80f;
-        // 選戰備畫面（1440p）：左、上、邊長、間距
-        static readonly double[] Mis = { 80, 1037, 60, 81.3 }, Own = { 78, 1119, 98, 114 };
+        // 選戰備畫面（1440p）：左、上、邊長、間距。自己選的那一列，格子 98 點，圖示只畫 93 點
+        static readonly double[] Mis = { 80, 1037, 60, 81.3 }, Own = { 80.5, 1121.5, 93, 114 };
         // 任務中的選單（1440p、介面 100%）
         const double RowX = 70, RowY = 108, RowSize = 57, Pitch0 = 60, Pitch1 = 80;
 
@@ -116,8 +116,8 @@ namespace HD2Hotkeys
             if (sc.Count < 2 || sc[0].Item1 < floor) return default(Slot);
             float a = sc[0].Item1, b = sc[1].Item1;
             int id = sc[0].Item2;
-            if (Data.All[id].Alike.Length > 0) // 形狀一樣的（軌道精準攻擊是紅的，SEAF大炮是黃的），再比顏色
-                id = new[] { id }.Concat(Data.All[id].Alike).OrderBy(j => Colour(win, j, size, band)).First();
+            if (Data.All[id].Alike.Length > 0) // 形狀一樣的（軌道精準攻擊是紅的，SEAF大炮是黃的），再細比一次。相似度有算顏色，又不受畫面亮度影響
+                id = new[] { id }.Concat(Data.All[id].Alike).OrderByDescending(j => win.Best(Tpl(j, size, band, 1), out _, out _)).First();
             float odd = oddMax < 999 ? new[] { size, size - 1, size + 1 }.Min(z => Oddest(win, id, z, band)) : 0; // 縮放後可能差半個點，大小都試
             return new Slot { State = a >= min && (a >= sure || a - b >= margin) && odd < (a - b >= Alone && oddMax == OwnOdd ? AloneOdd : oddMax) ? Seen.Known : Seen.Unknown, Id = id, Score = a, Odd = odd };
         }
@@ -150,16 +150,6 @@ namespace HD2Hotkeys
                 }
             var r = sum.Select((s, k) => s / cnt[k] / gain).OrderBy(s => s).ToArray();
             return (float)(r[G * G - 1] - r[G * G / 2]);
-        }
-
-        double Colour(Img win, int j, int size, int band)
-        {
-            win.Best(Tpl(j, size, band, 1), out int x, out int y);
-            var t = Tpl(j, size, band, 0);
-            double s = 0;
-            for (int v = 0; v < t.H; v++)
-                for (int u = 0; u < t.W * 3; u++) s += Math.Abs(win.P[((y + v) * win.W + x) * 3 + u] - t.P[v * t.W * 3 + u]);
-            return s / t.P.Length;
         }
 
         // ---------- 選戰備畫面 ----------

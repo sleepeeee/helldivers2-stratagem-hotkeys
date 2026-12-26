@@ -51,5 +51,4 @@ bash tools/build.sh
 
 ## 聲明
 
-- 認圖的方法改寫自 [streamdeck-helldivers2-stratagems-plugin](https://github.com/xiaodoudou/streamdeck-helldivers2-stratagems-plugin)（Apache License 2.0，全文在 `LICENSES/`）。
 - HELLDIVERS 2 的名稱、戰備名稱和戰備圖示，屬於 Sony Interactive Entertainment 和 Arrowhead Game Studios。

@@ -1,0 +1,7 @@
+.packages/
+.tools/
+bin/
+obj/
+dist/
+tests/private/
+*.log

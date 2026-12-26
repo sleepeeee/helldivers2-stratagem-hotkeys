@@ -1,0 +1,15 @@
+絕地戰備快捷鍵　聲明
+
+一、認圖示的方法
+位置、顏色、門檻的數字，以及「拿圖示當樣板逐點比對」的方法，來自開源專案
+  streamdeck-helldivers2-stratagems-plugin
+  https://github.com/xiaodoudou/streamdeck-helldivers2-stratagems-plugin
+授權是 Apache License 2.0，全文在同一個資料夾的 Apache-2.0.txt。
+本程式用 C# 重寫，並修改過：加上兩段比對、同形狀比顏色、分數不夠就留空、不同視窗大小的換算。
+
+二、遊戲名稱和圖示
+HELLDIVERS 2 的名稱、戰備名稱和戰備圖示，屬於 Sony Interactive Entertainment 和 Arrowhead Game Studios。
+圖示只用來認畫面和顯示在格子裡。本程式是玩家自己做的非官方工具，跟這兩家公司沒有關係，也沒有得到他們認可。
+
+三、沒有保證
+官方沒有說這類快捷鍵工具能不能用。使用本程式的帳號風險由使用者自己承擔。

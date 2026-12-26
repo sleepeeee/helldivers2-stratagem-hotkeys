@@ -56,7 +56,7 @@ namespace HD2Hotkeys
             AddTime("選單打開後等多久", 0, 1000, () => set.MenuWait, v => set.MenuWait = v);
             AddTime("方向鍵每下按多久", 15, 200, () => set.KeyDown, v => set.KeyDown = v);
             AddTime("方向鍵之間停多久", 15, 200, () => set.KeyGap, v => set.KeyGap = v);
-            AboutText.Text = $"絕地戰備快捷鍵 {typeof(MainWindow).Assembly.GetName().Version.ToString(3)}\n玩家做的非官方工具，免費。官方沒有說能不能用，帳號風險自負。\n程式只看螢幕和送按鍵，不連網路。";
+            AboutText.Text = $"絕地自動戰備快捷鍵 {typeof(MainWindow).Assembly.GetName().Version.ToString(3)}\n玩家做的非官方工具，免費。官方沒有說能不能用，帳號風險自負。\n程式只看螢幕和送按鍵，不連網路。";
             SponsorBtn.Visibility = Sponsor.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             brain.Changed += Refresh;
             engine.Captured += k => Dispatcher.BeginInvoke(new Action(() => GotKey(k)));

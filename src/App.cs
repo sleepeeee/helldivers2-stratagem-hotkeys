@@ -77,7 +77,7 @@ namespace HD2Hotkeys
             brain = new Brain(engine, set);
             brain.Tick += () => Reread(set); // 在遊戲裡改按鍵，不用切出去也會跟著換
 
-            icon = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Process.GetCurrentProcess().MainModule.FileName), Text = "絕地戰備快捷鍵", Visible = true };
+            icon = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Process.GetCurrentProcess().MainModule.FileName), Text = "絕地自動戰備快捷鍵", Visible = true };
             pause = new Forms.MenuItem("暫停", (o, e) => { if (set.Ready) Window().TogglePause(); else Window().Front(); }); // 看完風險說明才能開始送鍵
             icon.ContextMenu = new Forms.ContextMenu(new[] { new Forms.MenuItem("打開", (o, e) => Window().Front()) { DefaultItem = true }, pause, new Forms.MenuItem("-"), new Forms.MenuItem("離開", (o, e) => Bye()) });
             icon.MouseClick += (o, e) => { if (e.Button == Forms.MouseButtons.Left) Window().Front(); };

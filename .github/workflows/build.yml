@@ -38,6 +38,11 @@ jobs:
           dotnet build tests/ui/ui.csproj -c Release -v q -nologo
           tests/ui/bin/Release/net472/ui.exe out/ui | tee out/ui.log
           if grep -q ★ out/ui.log; then exit 1; fi
+      - name: 從舊名字的 1.1.1 更新
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.1.1/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old.exe"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old.exe"
       - name: 安裝、更新、移除
         shell: pwsh
         run: |
@@ -88,4 +93,4 @@ jobs:
           } > notes.md
           gh release view "$TAG" > /dev/null || gh release create "$TAG" --verify-tag --notes ""
           gh release upload "$TAG" dist/HD2Hotkeys_Setup.exe
-          gh release edit "$TAG" --title "絕地戰備快捷鍵 ${TAG#v}" --notes-file notes.md
+          gh release edit "$TAG" --title "絕地自動戰備快捷鍵 ${TAG#v}" --notes-file notes.md

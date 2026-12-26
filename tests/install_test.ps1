@@ -32,7 +32,7 @@ $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -Pass
 Say ($p.ExitCode -eq 0 -and (Test-Path "$app\HD2Hotkeys.exe")) "安裝：代號 $($p.ExitCode)，$([int]$t.Elapsed.TotalSeconds) 秒，管理員身分：$admin"
 Say (Test-Path $key) "Windows「已安裝的應用程式」看得到"
 Say (@(Get-ChildItem $app -Recurse -File).Count -ge 6) "檔案：$((Get-ChildItem $app -Recurse -File | ForEach-Object Name) -join '、')"
-Say (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\絕地戰備快捷鍵\絕地戰備快捷鍵.lnk") "開始功能表有捷徑"
+Say (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\絕地自動戰備快捷鍵\絕地自動戰備快捷鍵.lnk") "開始功能表有捷徑"
 
 if ($Quiet) {
     New-Item -ItemType Directory $cfg | Out-Null
@@ -67,7 +67,7 @@ Start-Sleep 3
 $q.Refresh()
 Say ($q.HasExited) "移除：開著的程式會先關掉"
 Say (-not (Test-Path $app) -and -not (Test-Path $key)) "移除後程式資料夾和安裝紀錄都不見了"
-Say (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\絕地戰備快捷鍵")) "開始功能表的捷徑不見了"
+Say (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\絕地自動戰備快捷鍵")) "開始功能表的捷徑不見了"
 Say ($null -eq (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name HD2Hotkeys -ErrorAction SilentlyContinue)) "開機啟動的紀錄清掉了"
 Say (Test-Path "$cfg\設定.json") "安靜移除時，設定有留著（一般移除會問）"
 $env:PATH = $oldPath

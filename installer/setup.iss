@@ -2,7 +2,7 @@
 #define Exe "..\src\bin\Release\net472\HD2Hotkeys.exe"
 #define Ver GetVersionNumbersString(Exe)
 #define Short Copy(Ver, 1, RPos(".", Ver) - 1)
-#define Name "絕地戰備快捷鍵"
+#define Name "絕地自動戰備快捷鍵"
 
 [Setup]
 AppId={{7C1B0B0E-52C5-4E0B-9B53-2B7F6E0A5D21}
@@ -14,6 +14,7 @@ VersionInfoVersion={#Ver}
 VersionInfoDescription={#Name} 安裝程式
 DefaultDirName={localappdata}\Programs\HD2Hotkeys
 DefaultGroupName={#Name}
+UsePreviousGroup=no
 ; 免管理員：只裝在自己的 Windows 帳號
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -48,6 +49,14 @@ Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Exe}.config"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSES\*"; DestDir: "{app}\LICENSES"; Flags: ignoreversion
 Source: "..\docs\使用說明.html"; DestDir: "{app}"; Flags: ignoreversion
+
+; 1.1.1 以前叫「絕地戰備快捷鍵」，更新時拿掉舊名字的捷徑
+[InstallDelete]
+Type: files; Name: "{userprograms}\絕地戰備快捷鍵\絕地戰備快捷鍵.lnk"
+Type: files; Name: "{userprograms}\絕地戰備快捷鍵\使用說明.lnk"
+Type: files; Name: "{userprograms}\絕地戰備快捷鍵\移除 絕地戰備快捷鍵.lnk"
+Type: dirifempty; Name: "{userprograms}\絕地戰備快捷鍵"
+Type: files; Name: "{autodesktop}\絕地戰備快捷鍵.lnk"
 
 [Icons]
 Name: "{group}\{#Name}"; Filename: "{app}\HD2Hotkeys.exe"

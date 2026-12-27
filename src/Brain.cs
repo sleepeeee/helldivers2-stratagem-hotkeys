@@ -10,9 +10,9 @@ namespace HD2Hotkeys
     sealed class Screen : IDisposable
     {
         readonly Dictionary<long, IntPtr[]> pads = new Dictionary<long, IntPtr[]>(); // 同樣大小的畫布重用
-        readonly Dictionary<long, Img> bigs = new Dictionary<long, Img>();           // 大塊的圖也重用，不然每秒要丟掉好幾 MB
+        readonly Dictionary<long, Img> frames = new Dictionary<long, Img>();
 
-        /// <summary>截一塊畫面。大塊的（卡片、選單）下次截同樣大小時會蓋掉，要留的話用 Crop 複製。</summary>
+        /// <summary>所有大小都跟截圖畫布一起重用，下一次同尺寸截圖會蓋掉原圖。跨幀保留的區域要複製。</summary>
         public unsafe Img Grab(int x, int y, int w, int h)
         {
             var dc = Native.GetDC(IntPtr.Zero);
@@ -30,9 +30,14 @@ namespace HD2Hotkeys
                 }
                 if (!Native.BitBlt(p[0], 0, 0, w, h, dc, x, y, 0x00CC0020)) throw new InvalidOperationException("截圖失敗");
                 Native.GdiFlush();
-                if (!bigs.TryGetValue(key, out var r)) { r = new Img(w, h); if (w * h > 20000) bigs[key] = r; }
+                if (!frames.TryGetValue(key, out var r)) frames[key] = r = new Img(w, h);
                 byte* s = (byte*)p[2];
-                for (int i = 0; i < w * h; i++) { r.P[i * 3] = s[i * 4 + 2]; r.P[i * 3 + 1] = s[i * 4 + 1]; r.P[i * 3 + 2] = s[i * 4]; }
+                fixed (float* start = r.P)
+                {
+                    float* d = start;
+                    for (int i = r.P.Length / 3; i > 0; i--, s += 4, d += 3)
+                    { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; }
+                }
                 return r;
             }
             finally { Native.ReleaseDC(IntPtr.Zero, dc); }
@@ -41,7 +46,7 @@ namespace HD2Hotkeys
         public void Dispose()
         {
             foreach (var p in pads.Values) { Native.SelectObject(p[0], p[3]); Native.DeleteObject(p[1]); Native.DeleteDC(p[0]); }
-            pads.Clear(); bigs.Clear();
+            pads.Clear(); frames.Clear();
         }
     }
 
@@ -56,7 +61,7 @@ namespace HD2Hotkeys
             double k = (double)Real / H;
             int x0 = (int)Math.Round(b.X0 * k), y0 = (int)Math.Round(b.Y0 * k), x1 = (int)Math.Round(b.X1 * k), y1 = (int)Math.Round(b.Y1 * k);
             var a = s.Grab(X + x0, Y + y0, x1 - x0, y1 - y0);
-            return k == 1 ? a : a.Cubic(b.X1 - b.X0, b.Y1 - b.Y0);
+            return k == 1 ? a : a.CubicFrame(b.X1 - b.X0, b.Y1 - b.Y0);
         }
 
         /// <summary>這個視窗裡，畫面可能的擺法。16:9 只有一種；更寬或更高的螢幕多試幾種（沒有真截圖可以驗證）。</summary>
@@ -96,6 +101,7 @@ namespace HD2Hotkeys
         public List<string> Left = new List<string>(); // 放不下，或分不出來的
         public string Status = "等待遊戲", Sub = "開遊戲後，選好 4 個戰備就會自動放好";
         public event Action Changed;
+        public event Action CooldownsChanged;
         public double HudScale;
 
         readonly Engine engine;
@@ -120,33 +126,44 @@ namespace HD2Hotkeys
                 if (match != matchVersion || cell < 0 || cell >= Cells.Length || item == null || Cells[cell].Now != item) return;
                 Cooldowns.SetManual(item.Id, seconds, NowMs);
             }
-            Changed?.Invoke();
+            CooldownsChanged?.Invoke();
         }
 
         // 同一圖示可能對應不同指令。只在目前九格中有唯一對應時才更新；手動指定的格子也依戰備追蹤。
+        readonly List<CooldownReading> accepted = new List<CooldownReading>(16);
         void ObserveCooldowns(List<CooldownReading> rows, long now)
         {
-            var accepted = new List<CooldownReading>();
+            accepted.Clear(); // 只在辨識執行緒使用，保留同一張圖裡的重複列讓 CooldownBook 排除。
             lock (gate)
             {
                 foreach (var row in rows)
                 {
-                    var matches = Cells.Select(c => c.Now).Where(s => s != null && s.Icon == row.Icon).Distinct().ToArray();
-                    if (matches.Length != 1 || matches[0].Twin) continue;
+                    Strat match = null;
+                    foreach (var cell in Cells)
+                    {
+                        var s = cell.Now;
+                        if (s == null || s.Icon != row.Icon) continue;
+                        if (match != null && match != s) { match = null; break; }
+                        match = s;
+                    }
+                    if (match == null || match.Twin) continue;
                     var given = Data.Given(row.Icon);
                     if (given.Id != row.Icon)
                     {
                         // 任務強化與自選可能共用一張圖。手動換格也不能改掉畫面上那一列的實際來源。
                         bool extra = shown != null && shown.Mission.Contains(row.Icon);
-                        bool mine = shown != null && shown.Mine.Any(m => m.State == Seen.Known && m.Id == row.Icon);
-                        if (extra == mine || matches[0].Id != (extra ? given.Id : row.Icon)) continue;
+                        bool mine = false;
+                        if (shown != null)
+                            foreach (var m in shown.Mine)
+                                if (m.State == Seen.Known && m.Id == row.Icon) { mine = true; break; }
+                        if (extra == mine || match.Id != (extra ? given.Id : row.Icon)) continue;
                     }
                     var value = row;
-                    value.Icon = matches[0].Id;
+                    value.Icon = match.Id;
                     accepted.Add(value);
                 }
             }
-            if (Cooldowns.Observe(accepted, now)) Changed?.Invoke();
+            if (Cooldowns.Observe(accepted, now)) CooldownsChanged?.Invoke();
         }
         public event Action Tick; // 遊戲在最前面時，約每 5 秒一次
 
@@ -293,8 +310,8 @@ namespace HD2Hotkeys
         void Use(Card c, string how)
         {
             lock (gate) { shown = c; full = c != null && c.Known == 4; doubt = false; Assign(); }
-            if (c != null) Log.Write(how + "：" + c + "　→　" + string.Join("　", Cells.Select(x => x.On + "=" + (x.Now?.Name ?? (x.Unsure ? "看不準" : "空")))));
             Push();
+            if (c != null) Log.Write(how + "：" + c + "　→　" + string.Join("　", Cells.Select(x => x.On + "=" + (x.Now?.Name ?? "空"))));
         }
 
         void NewMatch()
@@ -302,6 +319,7 @@ namespace HD2Hotkeys
             lock (gate)
             {
                 matchVersion++;
+                eye.ForgetMatch();
                 Cooldowns.Reset();
                 missionAt = -1;
                 playedMission = false;
@@ -314,11 +332,12 @@ namespace HD2Hotkeys
 
         // ---------- 看畫面 ----------
         const int Gone = 45000;
+        readonly Recog eye = new Recog();
         long missionAt = -1;
         bool playedMission;
         void Loop()
         {
-            var eye = new Recog { HudScale = HudScale };
+            eye.HudScale = HudScale;
             var scr = new Screen();
             var handles = new WaitHandle[] { stop, engine.Front };
             int which = 0, ready = 0, lower = 0, wait;
@@ -404,7 +423,7 @@ namespace HD2Hotkeys
                         // 裝備已認齊仍要讀左上角。單列提示只能校時，配裝仍只從原有的完整選單補認。
                         bool needRoster = shown == null || doubt || !full && (shown.FromMenu || shown.Mine.Any(m => m.State == Seen.Empty));
                         if (now - cardAt > 450 && Native.GetForegroundWindow() == hwnd)
-                            wait = FromMenu(eye, scr, hwnd, now, ref menuAt, needRoster && now-cardAt > 1500);
+                            wait = FromMenu(scr, hwnd, now, ref menuAt, needRoster && now-cardAt > 1500);
                         int blank;
                         lock (gate) blank = mineAt.Count(i => Cells[i].Now == null);
                         if (shown == null && blank > 0) Say("遊戲開著", "還沒看到選戰備畫面。任務中打開一次戰備選單也可以");
@@ -422,7 +441,7 @@ namespace HD2Hotkeys
 
         List<int> menuWas;
         /// <summary>回傳下次確認畫面的間隔，單位為毫秒。</summary>
-        int FromMenu(Recog eye, Screen scr, IntPtr hwnd, long now, ref long scanAt, bool needRoster)
+        int FromMenu(Screen scr, IntPtr hwnd, long now, ref long scanAt, bool needRoster)
         {
             foreach (var v in View.Of(hwnd, false))
             {

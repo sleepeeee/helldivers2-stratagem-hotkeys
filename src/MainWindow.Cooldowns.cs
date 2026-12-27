@@ -14,39 +14,73 @@ namespace HD2Hotkeys
     public partial class MainWindow
     {
         readonly DispatcherTimer cooldownTimer = new DispatcherTimer(DispatcherPriority.Background);
+        readonly long[] cooldownDue = new long[9];
+        long nextCooldown;
         int cooldownIndex = -1;
         int cooldownMatch;
         Strat cooldownTarget;
 
-        bool CanTick => Home.IsVisible && WindowState != WindowState.Minimized;
-
         void WatchCooldowns()
         {
-            void Sync()
+            void Sync(bool full)
             {
-                if (CanTick) DrawCooldowns();
-                else cooldownTimer.Stop();
+                // 只有視窗執行緒碰 WPF。背景通知只要讀兩個旗標就能略過隱藏的畫面。
+                windowVisible = IsVisible && WindowState != WindowState.Minimized;
+                cooldownsVisible = windowVisible && Home.IsVisible;
+                if (!cooldownsVisible) StopCooldowns();
+                if (full && windowVisible) Draw();
+                else if (cooldownsVisible) DrawCooldowns();
             }
-            Home.IsVisibleChanged += (o, a) => Sync();
-            StateChanged += (o, a) => Sync();
-            Closed += (o, a) => cooldownTimer.Stop();
-            cooldownTimer.Tick += (o, a) => Sync();
+            brain.CooldownsChanged += RefreshCooldowns;
+            IsVisibleChanged += (o, a) => Sync(true);
+            StateChanged += (o, a) => Sync(true);
+            Home.IsVisibleChanged += (o, a) => Sync(false);
+            Closed += (o, a) =>
+            {
+                windowVisible = cooldownsVisible = false;
+                brain.CooldownsChanged -= RefreshCooldowns;
+                StopCooldowns();
+            };
+            cooldownTimer.Tick += (o, a) =>
+            {
+                nextCooldown = 0;
+                if (cooldownsVisible) DrawCooldowns(true);
+                else StopCooldowns();
+            };
         }
 
-        // 倒數只更新九格中有變動的部分。縮小或換頁後再次顯示時，從同一個時鐘重讀。
-        void DrawCooldowns()
+        void StopCooldowns()
         {
             cooldownTimer.Stop();
-            int next = 0;
-            foreach (var cell in cells)
+            foreach (var cell in cells) cell.StopShade();
+        }
+
+        // 九格共用一個計時器。換秒只讀到期的格子，收到校時或恢復顯示時才重讀全部。
+        void DrawCooldowns(bool dueOnly = false)
+        {
+            long now = Brain.NowMs, next = 0;
+            bool animate = cooldownsVisible && SystemParameters.ClientAreaAnimation;
+            for (int i = 0; i < cells.Length; i++)
             {
-                // 用格子正在顯示的戰備，避免換場通知尚未送達時把新倒數畫到舊圖示上。
-                var reading = cell.Current == null ? default : brain.GetCooldown(cell.Current);
-                cell.ShowCooldown(reading);
-                if (reading.NextUpdateMs > 0 && (next == 0 || reading.NextUpdateMs < next)) next = reading.NextUpdateMs;
+                long due = cooldownDue[i];
+                if (!dueOnly || (due > 0 && due <= now))
+                {
+                    // 使用格子正在顯示的戰備，避免換場通知還沒送達就套上另一格的時間。
+                    var cell = cells[i];
+                    var reading = cell.Current == null ? default : brain.Cooldowns.Read(cell.Current.Id, now);
+                    cell.ShowCooldown(reading, now, animate);
+                    cooldownDue[i] = due = reading.NextUpdateMs > 0 ? now + reading.NextUpdateMs : 0;
+                }
+                if (due > 0 && (next == 0 || due < next)) next = due;
             }
-            if (next == 0 || !CanTick) return;
-            cooldownTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(80, next));
+            if (next == 0 || !cooldownsVisible)
+            {
+                cooldownTimer.Stop();
+                return;
+            }
+            if (cooldownTimer.IsEnabled && nextCooldown == next) return;
+            nextCooldown = next;
+            cooldownTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(80, next - Brain.NowMs));
             cooldownTimer.Start();
         }
 
@@ -132,6 +166,9 @@ namespace HD2Hotkeys
         readonly TextBlock manualText = new TextBlock { Text = "手動", FontSize = 12, TextAlignment = TextAlignment.Center };
         bool cooldownDrawn;
         CooldownReading previous;
+        string statusLabel;
+        long shadeEnd;
+        double shadeRate;
 
         void BuildCooldown()
         {
@@ -155,49 +192,72 @@ namespace HD2Hotkeys
 
         public static string Clock(int seconds) => (seconds / 60) + ":" + (seconds % 60).ToString("D2", CultureInfo.InvariantCulture);
 
-        public void ShowCooldown(CooldownReading r)
+        public void ShowCooldown(CooldownReading r, long now, bool animate)
         {
-            if (cooldownDrawn && previous.Phase == r.Phase && previous.Manual == r.Manual &&
-                previous.Seconds == r.Seconds && previous.Fraction == r.Fraction) return;
-            cooldownDrawn = true;
-            previous = r;
-            string phase, color;
-            switch (r.Phase)
+            bool changed = !cooldownDrawn || previous.Phase != r.Phase || previous.Manual != r.Manual;
+            if (changed)
             {
-                case CooldownPhase.Ready: phase = "已就緒"; color = "Good"; break;
-                case CooldownPhase.Cooling: phase = r.Manual ? "手動冷卻" : "冷卻中"; color = "Hot"; break;
-                case CooldownPhase.Inbound: phase = "抵達中"; color = "Inbound"; break;
-                case CooldownPhase.Busy: phase = "啟動中"; color = "Inbound"; break;
-                case CooldownPhase.Unavailable: phase = "不可用"; color = "Warn"; break;
-                case CooldownPhase.Expected: phase = "預計就緒"; color = "Ink"; break;
-                default: phase = "待確認"; color = "Dim"; break;
+                string phase, color;
+                switch (r.Phase)
+                {
+                    case CooldownPhase.Ready: phase = "已就緒"; color = "Good"; break;
+                    case CooldownPhase.Cooling: phase = r.Manual ? "手動冷卻" : "冷卻中"; color = "Hot"; break;
+                    case CooldownPhase.Inbound: phase = "抵達中"; color = "Inbound"; break;
+                    case CooldownPhase.Busy: phase = "啟動中"; color = "Inbound"; break;
+                    case CooldownPhase.Unavailable: phase = "不可用"; color = "Warn"; break;
+                    case CooldownPhase.Expected: phase = "預計就緒"; color = "Ink"; break;
+                    default: phase = "待確認"; color = "Dim"; break;
+                }
+                bool marked = r.Manual && r.Phase != CooldownPhase.Cooling;
+                phaseText.Text = phase;
+                phaseText.Foreground = (Brush)win.FindResource(color);
+                manualText.Visibility = marked ? Visibility.Visible : Visibility.Collapsed;
+                statusLabel = key.Text + " " + name.Text + " " + tag.Text;
+                if (Current != null) statusLabel += " " + (marked ? "手動" : "") + phase;
             }
             bool timed = r.Phase == CooldownPhase.Cooling || r.Phase == CooldownPhase.Inbound;
-            bool marked = r.Manual && r.Phase != CooldownPhase.Cooling;
-            string time = timed && r.Seconds > 0 ? Clock(r.Seconds) : "";
-            timeText.Text = time;
-            timeText.Visibility = time.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            phaseText.Text = phase;
-            phaseText.Foreground = (Brush)win.FindResource(color);
-            manualText.Visibility = marked ? Visibility.Visible : Visibility.Collapsed;
-            // 抵達前逐漸變暗，冷卻時自上而下露出圖示。遮罩不改變圖示或按鍵大小。
-            var mask = (ScaleTransform)shade.RenderTransform;
-            mask.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            double Cover(double left) => r.Phase == CooldownPhase.Inbound ? 1-.65*left : left;
-            mask.ScaleY = timed && r.Fraction >= 0 ? Cover(Math.Min(1, r.Fraction))
-                : r.Phase == CooldownPhase.Unavailable ? 1 : timed || r.Phase == CooldownPhase.Busy ? .35 : 0;
-            if (timed && r.Seconds > 0 && r.NextUpdateMs > 0 && mask.ScaleY > 0 && IsVisible && SystemParameters.ClientAreaAnimation)
+            if (changed || previous.Seconds != r.Seconds)
             {
-                // 數字只在換秒時更新。交給 WPF 畫兩秒刻度間的遮罩，最長一秒後自行結束。
-                double span = (r.Seconds-1)*1000.0 + r.NextUpdateMs;
-                var motion = new DoubleAnimation(mask.ScaleY, Cover(r.Fraction*(1-r.NextUpdateMs/span)),
-                    TimeSpan.FromMilliseconds(r.NextUpdateMs));
-                Timeline.SetDesiredFrameRate(motion, 20);
-                mask.BeginAnimation(ScaleTransform.ScaleYProperty, motion);
+                string time = timed && r.Seconds > 0 ? Clock(r.Seconds) : "";
+                timeText.Text = time;
+                timeText.Visibility = time.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                AutomationProperties.SetName(this, time.Length > 0 ? statusLabel + " " + time : statusLabel);
             }
-            string label = key.Text + " " + name.Text + " " + tag.Text;
-            if (Current != null) label += " " + (marked ? "手動" : "") + phase + (time.Length > 0 ? " " + time : "");
-            AutomationProperties.SetName(this, label);
+            if (changed || timed || shadeEnd != 0) DrawShade(r, now, timed, animate);
+            cooldownDrawn = true;
+            previous = r;
+        }
+
+        public void StopShade()
+        {
+            if (shadeEnd == 0) return;
+            ((ScaleTransform)shade.RenderTransform).BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            shadeEnd = 0;
+        }
+
+        void DrawShade(CooldownReading r, long now, bool timed, bool animate)
+        {
+            // 剩餘比例與剩餘時間成正比。同一條直線只建一次動畫，校時或變更狀態才重建。
+            long span = timed && animate && r.Seconds > 0 && r.NextUpdateMs > 0 && r.Fraction > 0
+                ? (r.Seconds - 1) * 1000L + r.NextUpdateMs : 0;
+            if (span > 0 && previous.Phase == r.Phase && shadeEnd == now + span &&
+                Math.Abs(r.Fraction - span * shadeRate) < 1e-9) return;
+            StopShade();
+            var mask = (ScaleTransform)shade.RenderTransform;
+            bool inbound = r.Phase == CooldownPhase.Inbound;
+            double fraction = Math.Min(1, r.Fraction);
+            double cover = timed && fraction >= 0 ? (inbound ? 1 - .65 * fraction : fraction)
+                : r.Phase == CooldownPhase.Unavailable ? 1 : timed || r.Phase == CooldownPhase.Busy ? .35 : 0;
+            if (mask.ScaleY != cover) mask.ScaleY = cover;
+            if (span == 0) return;
+            shadeEnd = now + span;
+            shadeRate = r.Fraction / span;
+            double end = inbound ? 1 : 0;
+            var motion = new DoubleAnimation(cover, end, TimeSpan.FromMilliseconds(span));
+            // 慢速倒數每次位移控制在約四分之一個畫面單位內，快速抵達沿用每秒 20 幀。
+            double speed = Math.Abs(end - cover) * img.Height * 1000 / span;
+            Timeline.SetDesiredFrameRate(motion, speed <= .5 ? 2 : speed <= 1.25 ? 5 : speed <= 2.5 ? 10 : 20);
+            mask.BeginAnimation(ScaleTransform.ScaleYProperty, motion);
         }
     }
 }

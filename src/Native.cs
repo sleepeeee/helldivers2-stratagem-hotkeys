@@ -27,7 +27,7 @@ namespace HD2Hotkeys
         [DllImport("user32", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int id, HookProc p, IntPtr mod, uint tid);
         [DllImport("user32")] public static extern bool UnhookWindowsHookEx(IntPtr h);
         [DllImport("user32")] public static extern IntPtr CallNextHookEx(IntPtr h, int n, IntPtr w, IntPtr l);
-        [DllImport("user32", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] a, int size);
+        [DllImport("user32", SetLastError = true)] public static extern uint SendInput(uint n, ref INPUT a, int size);
         [DllImport("user32")] public static extern IntPtr SetWinEventHook(uint a, uint b, IntPtr mod, EventProc p, uint pid, uint tid, uint fl);
         [DllImport("user32")] public static extern bool UnhookWinEvent(IntPtr h);
         [DllImport("user32")] public static extern IntPtr GetForegroundWindow();

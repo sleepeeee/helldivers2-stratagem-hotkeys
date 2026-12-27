@@ -31,6 +31,7 @@ namespace HD2Hotkeys
         readonly object gate = new object();
         readonly Dictionary<int, Entry> entries = new Dictionary<int, Entry>();
         Dictionary<int, CooldownReading> previous = new Dictionary<int, CooldownReading>();
+        Dictionary<int, CooldownReading> scratch = new Dictionary<int, CooldownReading>();
         long previousAt = -1, editedAt = -1, latest;
 
         struct Entry
@@ -91,23 +92,25 @@ namespace HD2Hotkeys
         /// <summary>一次傳入同一張畫面的所有戰備。只有確認後需更新顯示才回傳 true。</summary>
         public bool Observe(IEnumerable<CooldownReading> readings, long nowMs)
         {
-            var frame = new Dictionary<int, CooldownReading>();
-            if (readings != null)
-                foreach (var row in readings)
-                {
-                    if (row.Icon < 0) continue;
-                    // 同一個編號出現兩次，無法確定是哪一列在計時。
-                    frame[row.Icon] = Valid(row) && !frame.ContainsKey(row.Icon)
-                        ? row : new CooldownReading(row.Icon, CooldownPhase.Unknown);
-                }
             lock (gate)
             {
                 if (nowMs <= previousAt || nowMs < editedAt) return false;
+                var frame = scratch;
+                frame.Clear();
+                if (readings != null)
+                    foreach (var row in readings)
+                    {
+                        if (row.Icon < 0) continue;
+                        // 同一個編號出現兩次，無法確定是哪一列在計時。
+                        frame[row.Icon] = Valid(row) && !frame.ContainsKey(row.Icon)
+                            ? row : new CooldownReading(row.Icon, CooldownPhase.Unknown);
+                    }
                 bool changed = false;
                 if (previousAt >= 0 && nowMs - previousAt <= PairMs)
                     foreach (var row in frame.Values)
                         if (previous.TryGetValue(row.Icon, out var prior) && Consistent(prior, row, nowMs - previousAt))
                             changed |= Confirm(prior, row, nowMs);
+                scratch = previous;
                 previous = frame;
                 previousAt = nowMs;
                 latest = Math.Max(latest, nowMs);
@@ -189,6 +192,7 @@ namespace HD2Hotkeys
             {
                 entries.Clear();
                 previous.Clear();
+                scratch.Clear();
                 previousAt = editedAt = -1;
                 latest = 0;
             }

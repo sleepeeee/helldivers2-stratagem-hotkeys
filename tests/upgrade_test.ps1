@@ -15,7 +15,8 @@ function Setup($f, $more) { (Start-Process $f "/VERYSILENT /SUPPRESSMSGBOXES /NO
 function Listed { @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Get-ItemProperty | Where-Object { $_.DisplayName -like '絕地*快捷鍵' }) }
 
 Say ((Setup $Old '/TASKS=desktop') -eq 0 -and (Test-Path "$menu\$was\$was.lnk") -and (Test-Path "$desk\$was.lnk")) "先裝 $((Get-Item $Old).VersionInfo.ProductVersion)，有開始功能表和桌面捷徑"
-$personal = if ($SameTitle) { "$desk\HD2-玩家筆記.txt" } else { "$menu\$was\玩家筆記.txt" }
+# 每輪建立獨立筆記，保留之前升級測試留下的檔案。
+$personal = if ($SameTitle) { Join-Path $desk ("HD2-玩家筆記-" + [guid]::NewGuid() + ".txt") } else { "$menu\$was\玩家筆記.txt" }
 if (Test-Path -LiteralPath $personal) { throw "已有同名筆記，停止測試" }
 [IO.File]::WriteAllText($personal, '保留我')
 # 換一顆鍵、留一個記號，更新後都要還在。更新時讓舊程式開著，跟玩家一樣

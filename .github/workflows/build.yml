@@ -52,7 +52,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/install_test.ps1
           $r = Get-Content tests/private/install_result.txt -Encoding utf8
           if ($r -match '★' -or -not ($r -match '^結束')) { exit 1 }
-      - name: 從 1.1.2 更新並核對玩家設定
+      - name: 從 1.1.2 和 1.3.0 更新並核對玩家設定
         shell: pwsh
         env:
           HD2_TEST_HOST: ${{ runner.environment }}
@@ -60,6 +60,10 @@ jobs:
           Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.1.2/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old112.exe"
           if ((Get-FileHash "$env:RUNNER_TEMP/old112.exe").Hash -ne 'cba7e3cb372033bbc814df5151a3a2ef90c13cec4777df10d85f8a03160416ea') { throw "1.1.2 檔案不符" }
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old112.exe" -SameTitle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.3.0/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old130.exe"
+          if ((Get-FileHash "$env:RUNNER_TEMP/old130.exe").Hash -ne '2d598220633f4ebaa79b37d1403b489e3a24ce2a92932fcd352ac4cd12454696') { throw "1.3.0 檔案不符" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old130.exe" -SameTitle
   e2e:
     name: 假遊戲視窗跑整套流程
     runs-on: windows-latest
@@ -97,14 +101,14 @@ jobs:
           {
             echo "下載下面的 \`HD2Hotkeys_Setup.exe\`，點兩下安裝。安裝步驟和注意事項看[首頁說明](https://github.com/$GITHUB_REPOSITORY#readme)。"
             echo
-            if [[ "$TAG" == "v1.3.0" ]]; then
-              echo "### 九格直接看戰備冷卻"
+            if [[ "$TAG" == "v1.3.1" ]]; then
+              echo "### 降低戰備偵測和九格倒數的負擔"
               echo
-              echo "- 依這場的配裝自動換格。抵達時圖示逐漸變暗，冷卻時黑色遮罩慢慢退去，旁邊顯示剩餘分秒。"
-              echo "- 綠字代表剛確認可用或手動標記。只靠倒數歸零會顯示「預計就緒」。右鍵點格子或按 Shift+F10 可校時。"
-              echo "- 新增戰備庫與練習、九格方案、紀錄與撞鍵檢查。保留原按鍵設定，戰備球由玩家親手投擲。"
+              echo "- 保留偵測頻率。每次確認位置與文字有沒有變化，減少重複辨識和記憶體配置。"
+              echo "- 換秒時只刷新需要更新的格子。最小化或切換分頁會停止繪製遮罩，回來直接顯示當下剩餘時間。"
+              echo "- 保留原本的配裝、按鍵和手動校時。倒數歸零仍顯示「預計就緒」，戰備球由玩家親手投擲。"
               echo
-              echo "新倒數用截圖和測試視窗驗證，還沒在真遊戲測過。縮放、語言、遮擋和任務效果可能影響辨識，請以遊戲為準。"
+              echo "這次用截圖、測試視窗和 Windows 桌面驗證，尚未在真遊戲量幀率。縮放、語言、遮擋和任務效果可能影響辨識，請以遊戲為準。"
               echo
             fi
             echo "本工具為玩家製作，安裝檔未簽章。請先核對來源與雜湊值，並自行衡量帳號風險。"

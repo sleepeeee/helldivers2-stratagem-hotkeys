@@ -10,7 +10,17 @@ namespace HD2Hotkeys
     {
         // 以遊戲的 57 點圖示為單位。此物件只給看畫面的執行緒使用。
         const int W = 326, H = 32;
-        readonly float[] strip = new float[W * H];
+        // 每列最多保留一組亮度取樣。按像素比對，不能把圖案相似當成秒數相同。
+        sealed class Line
+        {
+            public readonly float[] Pixels = new float[W * H];
+            public int Size, Seconds;
+            public string Word;
+            public bool KnownTime;
+        }
+        readonly Line[] lines = new Line[16];
+        float[] strip;
+        public void Forget() { Array.Clear(lines,0,lines.Length); strip = null; }
         readonly double[] row = new double[32 * 9];
         readonly float[] peak = new float[W];
         readonly List<int> runs = new List<int>();
@@ -18,6 +28,7 @@ namespace HD2Hotkeys
         static readonly double[][] digits;
         static readonly double[][] softDigits;
         static readonly string[] labels;
+        static readonly double[][] references;
         bool small;
 
         static HudText()
@@ -37,6 +48,7 @@ namespace HD2Hotkeys
             digits = Enumerable.Range(0, 10).Select(i => samples[i.ToString()]).ToArray();
             softDigits = digits.Select(Soften).ToArray();
             labels = samples.Keys.Where(k => k.Length > 1 && !k.StartsWith("Zh",StringComparison.Ordinal)).ToArray();
+            references = labels.Select(k=>samples[k]).ToArray();
         }
 
         // 字高很小時，一個螢幕像素會混到相鄰筆畫。以相同的低通濾波處理參照數字。
@@ -66,16 +78,28 @@ namespace HD2Hotkeys
         }
 
         // 只保留亮度，背景顏色和曝光變化不影響比對。
-        void Sample(Img image, int x, int y, int size)
+        void Sample(Img image, int x, int y, int size, Line line)
         {
+            strip = line.Pixels;
+            if (line.Size != size) { line.Size = size; line.Word = null; line.KnownTime = false; }
             double scale = size / 57.0;
+            bool direct = size == 57 && x >= 0 && y >= 0 && x+W < image.W && y+29+H < image.H;
             for (int i = 78; i < W; i++)
             {
+                double sx = x+(i+0.5)*scale-0.5;
                 float max = 0;
                 for (int j = 0; j < H; j++)
                 {
-                    float v = Pixel(image, x+(i+0.5)*scale-0.5, y+(j+29.5)*scale-0.5);
-                    strip[j*W+i] = v;
+                    float v = direct ? Light(image,((y+29+j)*image.W+x+i)*3)
+                                     : Pixel(image,sx,y+(j+29.5)*scale-0.5);
+                    int n = j*W+i;
+                    if (strip[n] != v)
+                    {
+                        strip[n] = v;
+                        line.KnownTime = false;
+                        // Word 最右取到繁中第 4 個字的第 186 欄（含雙線性插值）。
+                        if (i < 192) line.Word = null;
+                    }
                     if (j >= 5 && j < 26 && v > max) max = v;
                 }
                 peak[i] = max;
@@ -83,9 +107,19 @@ namespace HD2Hotkeys
         }
 
         // 以相同大小分區對齊筆畫，回傳亮度向量的長度。
+        readonly int[] col = new int[32];
+        readonly double[] weight = new double[32];
         double Project(double cx, double cy, double w, double h, int cols, int rows)
         {
             double sum = 0, sq = 0;
+            for (int i = 0; i < cols; i++)
+            {
+                double x = cx-0.5 + ((i+0.5)/cols - 0.5)*w;
+                int ix = (int)x;
+                if (ix < 78 || ix+1 >= W) return 0;
+                col[i] = ix;
+                weight[i] = x-ix;
+            }
             for (int j = 0, k = 0; j < rows; j++)
             {
                 double y = cy-0.5 + ((j+0.5)/rows - 0.5)*h;
@@ -94,11 +128,8 @@ namespace HD2Hotkeys
                 double v = y - iy;
                 for (int i = 0; i < cols; i++)
                 {
-                    double x = cx-0.5 + ((i+0.5)/cols - 0.5)*w;
-                    int ix = (int)x;
-                    if (ix < 78 || ix+1 >= W) return 0;
-                    int n = iy*W+ix;
-                    double u = x-ix;
+                    int n = iy*W+col[i];
+                    double u = weight[i];
                     double z = (strip[n]*(1-u)+strip[n+1]*u)*(1-v) + (strip[n+W]*(1-u)+strip[n+W+1]*u)*v;
                     row[k++] = z;
                     sum += z; sq += z*z;
@@ -124,10 +155,10 @@ namespace HD2Hotkeys
                 {
                     double norm = Project(118.35+dx, 15.5+dy, 62.7, 19.38, 32, 9);
                     if (norm == 0) continue;
-                    foreach (string key in labels)
+                    for (int i = 0; i < labels.Length; i++)
                     {
-                        double v = Match(samples[key], norm);
-                        if (v > best) { best = v; label = key; }
+                        double v = Match(references[i], norm);
+                        if (v > best) { best = v; label = labels[i]; }
                     }
                 }
             if (label.Length > 0) return label;
@@ -229,9 +260,10 @@ namespace HD2Hotkeys
             return high >= (small ? 2.87 : 2.72) && high - second > 0.04 ? winner : -1;
         }
 
-        public CooldownReading Read(Img image, int x, int y, int size, int id)
+        public CooldownReading Read(Img image, int x, int y, int size, int id, int index = 0)
         {
-            Sample(image, x, y, size);
+            var line = lines[index] ?? (lines[index] = new Line());
+            Sample(image, x, y, size, line);
             small = size < 35;
             float low = 255, high = 0;
             for (int i = 85; i < 160; i++) { low = Math.Min(low, peak[i]); high = Math.Max(high, peak[i]); }
@@ -254,8 +286,13 @@ namespace HD2Hotkeys
                 if (j >= size*0.88) bottom++;
             }
             double fill = white / (double)size;
-            string word = Word();
-            int seconds = ReadClock(word == "ZhCooldown" || word == "ZhInbound");
+            string word = line.Word ?? (line.Word = Word());
+            if (!line.KnownTime)
+            {
+                line.Seconds = ReadClock(word == "ZhCooldown" || word == "ZhInbound");
+                line.KnownTime = true;
+            }
+            int seconds = line.Seconds;
             if (word == "ZhCooldown") word = "Cooldown";
             if (word == "ZhInbound") word = "Inbound";
             if (seconds >= 0)

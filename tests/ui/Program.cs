@@ -188,11 +188,31 @@ static partial class U
     {
         if (a[0] == "--guard") return; // 備援會用同一個執行檔再開一次，測試時不需要
         bool interactive = a.Length == 3 && a[1] == "--keyboard";
-        string dir = a[0]; double k = !interactive && a.Length > 1 && a[1] != "mem" ? double.Parse(a[1]) : 1;
+        bool perf = a.Length == 2 && a[1] == "--perf";
+        if (perf) Console.WriteLine("UI_START 載入設定");
+        string dir = a[0]; double k = !interactive && !perf && a.Length > 1 && a[1] != "mem" ? double.Parse(a[1]) : 1;
         Directory.CreateDirectory(dir);
         HD2Hotkeys.Settings.Dir = Path.Combine(dir, "data");
         new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var s = HD2Hotkeys.Settings.Load();
+        if (perf)
+        {
+            // 使用與正式版相同的 WPF 訊息迴圈，避免在一連串巢狀迴圈中等待視窗預熱。
+            var application = Application.Current;
+            application.Startup += async (sender, args) =>
+            {
+                try { await CooldownPerf(s, dir); }
+                catch (Exception x) { Is(false, "九格量測中斷 " + x); }
+                application.Shutdown(failed == 0 ? 0 : 1);
+            };
+            using (var watchdog = new System.Threading.Timer(_ =>
+            {
+                Console.WriteLine("★ 九格視窗逾時，停止量測");
+                Environment.Exit(2);
+            }, null, 60000, System.Threading.Timeout.Infinite))
+                Environment.Exit(application.Run());
+            return;
+        }
         var cfg = GameConfig.Read(); if (cfg?.Keys != null) s.Keys = cfg.Keys;
         Console.WriteLine(cfg == null ? "沒有設定檔" : $"選單 {Key.Name(s.Keys.Menu)} 按住={s.Keys.Hold} 方向 {string.Join(" ", System.Linq.Enumerable.Select(s.Keys.Dirs, Key.Name))}\n" + string.Join("\n", System.Linq.Enumerable.Select(cfg.Used, u => Key.Name(u.Key) + "=" + u.Value)));
         if (!interactive) try { Test(); } catch (Exception x) { while (x.InnerException != null) x = x.InnerException; Is(false, "測試中斷：" + x.GetType() + " " + x.Message + x.StackTrace); }

@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -30,7 +31,9 @@ namespace HD2Hotkeys
         int edit = -1, step;
         string cat = "武器";
         Action<Combo> onKey;     // 現在按下的鍵要給誰
-        bool queued;
+        volatile bool windowVisible, cooldownsVisible;
+        int queued;
+        const int CooldownRefresh = 1, FullRefresh = 2;
 
         public MainWindow(Settings s, Engine e, Brain b, GameConfig c)
         {
@@ -74,7 +77,6 @@ namespace HD2Hotkeys
             // 設定「Alt + 某鍵」時，程式攔下了某鍵，Windows 會以為只按了 Alt 而打開系統選單，下一鍵就沒反應。所以不理單獨的 Alt
             SourceInitialized += (o, a) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook((IntPtr h, int m, IntPtr wp, IntPtr lp, ref bool done) => { if (m == 0x112 && ((long)wp & 0xFFF0) == 0xF100 && lp == IntPtr.Zero) done = true; return IntPtr.Zero; });
             Activated += (o, a) => { if (step == 3 && Wizard.IsVisible) ListenTry(); };
-            IsVisibleChanged += (o, a) => { if (IsVisible) Draw(); };
             WatchCooldowns();
             PreviewKeyDown += (o, a) =>
             {
@@ -92,11 +94,23 @@ namespace HD2Hotkeys
         Brush Res(string n) => (Brush)FindResource(n);
 
         // ---------- 更新畫面 ----------
-        void Refresh()
+        void Refresh() => QueueRefresh(true);
+        void RefreshCooldowns() => QueueRefresh(false);
+
+        // 偵測和按鍵通知可能同時從背景送來。合併成一次更新，配裝變更優先。
+        void QueueRefresh(bool full)
         {
-            if (queued) return;
-            queued = true;
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => { queued = false; if (IsVisible) Draw(); }));
+            if (!(full ? windowVisible : cooldownsVisible)) return;
+            int pending = full ? Interlocked.Exchange(ref queued, FullRefresh)
+                : Interlocked.CompareExchange(ref queued, CooldownRefresh, 0);
+            if (pending != 0) return;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                int update = Interlocked.Exchange(ref queued, 0);
+                if (!windowVisible) return;
+                if (update == FullRefresh) Draw();
+                else if (cooldownsVisible) DrawCooldowns();
+            }));
         }
 
         void Draw()
@@ -464,6 +478,8 @@ namespace HD2Hotkeys
         readonly Border chip;
         readonly Image img = new Image { Width = 62, Height = 62 };
         readonly TextBlock none = new TextBlock { FontSize = 34, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        Combo shownKey;
+        bool drawn, selected, shownUnsure, shownListening;
 
         public CellView(MainWindow w)
         {
@@ -491,22 +507,34 @@ namespace HD2Hotkeys
         public void Show(Cell c, int i, bool on, bool listening)
         {
             Brush R(string n) => (Brush)win.FindResource(n);
-            var s = Current = c.Now;
+            if (!drawn || selected != on)
+            {
+                selected = on;
+                Background = on ? R("CardHot") : R("Card");
+                BorderBrush = on ? R("Hot") : R("Line");
+                BorderThickness = new Thickness(on ? 2 : 1);
+            }
+            var s = c.Now;
+            var mode = c.Hand != null ? "只換這場" : c.Fixed != null ? "固定" : "自動";
+            if (drawn && s == Current && mode == tag.Text && shownKey.Equals(c.On) &&
+                shownUnsure == c.Unsure && shownListening == listening) return;
+            drawn = true;
+            Current = s;
+            shownKey = c.On;
+            shownUnsure = c.Unsure;
+            shownListening = listening;
             cooldown.Visibility = s == null ? Visibility.Collapsed : Visibility.Visible;
-            key.Text = listening ? "請按鍵…" : c.On.ToString();
+            key.Text = listening ? "請按鍵…" : shownKey.ToString();
             chip.Background = R("Hot");
-            tag.Text = c.Hand != null ? "只換這場" : c.Fixed != null ? "固定" : "自動";
+            tag.Text = mode;
             tag.Foreground = R("Dim");
             img.Source = s == null ? null : Data.Thumb(s);
             none.Text = s != null ? "" : c.Unsure ? "？" : "—";
             none.Foreground = c.Unsure ? R("Warn") : R("Line");
             name.Text = s != null ? s.Name : c.Unsure ? "看不準，點我自己選" : MainWindow.AutoText(i);
             name.Foreground = s != null ? R("Ink") : c.Unsure ? R("Warn") : R("Dim");
-            Background = on ? R("CardHot") : R("Card");
-            BorderBrush = on ? R("Hot") : R("Line");
-            BorderThickness = new Thickness(on ? 2 : 1);
             string hint = s == null ? "點一下可以改按鍵或自己選戰備" : "左鍵改鍵或選戰備，右鍵或 Shift+F10 校正冷卻";
-            ToolTip = s == null ? hint : c.On + "　" + s.Name + "　" + s.Arrows + "\n" + hint;
+            ToolTip = s == null ? hint : shownKey + "　" + s.Name + "　" + s.Arrows + "\n" + hint;
             System.Windows.Automation.AutomationProperties.SetHelpText(this, hint);
             cooldownDrawn = false;
         }

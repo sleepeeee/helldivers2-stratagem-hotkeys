@@ -18,7 +18,12 @@ namespace HD2Hotkeys
         public int MenuDown = 50, MenuWait = 200, KeyDown = 50, KeyGap = 50;
         public int Dir(char c) => Dirs["UDLR".IndexOf(c)];
         public bool Uses(int k) => k == Menu || Array.IndexOf(Dirs, k) >= 0;
-        public int[] All => new[] { Menu }.Concat(Dirs).Distinct().ToArray();
+        internal void CopyKeys(List<int> keys)
+        {
+            keys.Clear();
+            keys.Add(Menu);
+            foreach (int key in Dirs) if (!keys.Contains(key)) keys.Add(key);
+        }
     }
 
     public sealed class Bind { public Combo On; public Strat Strat; public int Cell; }
@@ -60,7 +65,10 @@ namespace HD2Hotkeys
         volatile bool stop;
         Bind next;
         long firedAt;
-        int[] lift = new int[0];                     // 觸發當下，手上正按著的選單鍵和方向鍵
+        // 監聽、送鍵兩條執行緒各自保有暫存。只有 lift 透過 go 交接，送完才接受下一次觸發。
+        readonly List<int> triggerKeys = new List<int>(5), restoreKeys = new List<int>(5), lift = new List<int>(5);
+        static readonly int[] modifiers = { Key.LCtrl, Key.RCtrl, Key.LAlt, Key.RAlt, Key.LShift, Key.RShift, Key.LWin, Key.RWin };
+        static readonly int inputSize = Marshal.SizeOf(typeof(Native.INPUT));
         int captureMod;                               // 設定按鍵時，先按下的輔助鍵
 
         readonly bool[] eaten = new bool[0x3000];           // 按下時被攔下的鍵，放開時也要攔
@@ -161,7 +169,9 @@ namespace HD2Hotkeys
             if (wantKb && kb == IntPtr.Zero)
             {
                 for (int i = 0; i < held.Length; i++) held[i] = eaten[i] = false;
-                foreach (int k in new[] { Key.LCtrl, Key.RCtrl, Key.LAlt, Key.RAlt, Key.LShift, Key.RShift, Key.LWin, Key.RWin }.Concat(Plan.All)) held[k] = Key.IsDown(k);
+                Plan.CopyKeys(triggerKeys);
+                foreach (int k in modifiers) held[k] = Key.IsDown(k);
+                foreach (int k in triggerKeys) held[k] = Key.IsDown(k);
                 // 只在恢復監聽時查詢快捷鍵。切到別的視窗或手動暫停時仍完全不聽按鍵。
                 heldAtEntry.Clear();
                 foreach (var b in binds) Key.RememberDown(b.On.Key, heldAtEntry);
@@ -240,7 +250,9 @@ namespace HD2Hotkeys
                 {
                     firedAt = Stopwatch.GetTimestamp();
                     next = b;
-                    lift = Plan.All.Where(k => held[k] && !eaten[k]).ToArray();
+                    Plan.CopyKeys(triggerKeys);
+                    lift.Clear();
+                    foreach (int k in triggerKeys) if (held[k] && !eaten[k]) lift.Add(k);
                     playing = true;
                     go.Set();
                 }
@@ -341,7 +353,8 @@ namespace HD2Hotkeys
         void Restore(Plan p)
         {
             if (cancel.WaitOne(0) || Native.GetForegroundWindow() != GameWindow) return;
-            foreach (int k in p.All)
+            p.CopyKeys(restoreKeys);
+            foreach (int k in restoreKeys)
             {
                 if (!Volatile.Read(ref held[k]) || Volatile.Read(ref eaten[k])) continue; // 被攔下的觸發鍵，遊戲本來就不知道它按著
                 Output(k, false);
@@ -376,7 +389,7 @@ namespace HD2Hotkeys
                 if (up) i.u.k.flags |= 2;
                 i.u.k.extra = Native.Tag;
             }
-            return Native.SendInput(1, new[] { i }, Marshal.SizeOf(typeof(Native.INPUT))) == 1;
+            return Native.SendInput(1, ref i, inputSize) == 1;
         }
 
         /// <summary>遊戲關掉了，備援的小程式也可以收起來。</summary>

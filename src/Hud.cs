@@ -92,18 +92,19 @@ namespace HD2Hotkeys
                     if (score > best) { best = score; at = j; }
                 }
                 if (at == 0) continue;
-                var value = text.Read(a, x, at, size, -1);
+                var value = text.Read(a, x, at, size, -1, row);
                 if (value.Phase == CooldownPhase.Unknown) continue;
-                var cell = a.Crop(x-pad, at-pad, x+size+pad, at+size+pad);
-                // 秒數每次重讀。圖示若沒有變動，沿用上一輪的辨識結果，不重比整本戰備庫。
+                // 圖示獨立於秒數。先直接比對來源範圍，改變時才複製和重認。
                 Slot hit;
-                if (lastStatus.TryGetValue(row,out var prior) && prior.Item1.Same(cell)) hit = prior.Item2;
+                if (lastStatus.TryGetValue(row,out var prior) &&
+                    a.SameRegion(prior.Item1,x-pad,at-pad,size+2*pad,size+2*pad)) hit = prior.Item2;
                 else
                 {
+                    var cell = a.Crop(x-pad, at-pad, x+size+pad, at+size+pad, prior?.Item1);
                     hit = Identify(cell, size, RowFloor, 0.46f);
                     if (hit.State != Seen.Known)
                     {
-                        var plain = cell.Crop(0,0,cell.W,cell.H);
+                        var plain = leveled = cell.Crop(0,0,cell.W,cell.H,leveled);
                         Level(plain);
                         hit = Identify(plain, size, RowFloor, 0.58f);
                     }

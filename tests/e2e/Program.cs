@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using A11y = System.Windows.Automation;
 
 class Fake : Form
 {
@@ -65,6 +66,7 @@ static class E
     [DllImport("user32")] static extern short GetKeyState(int vk);
     [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
     [DllImport("user32")] static extern uint MapVirtualKey(uint c, uint t);
 
@@ -101,7 +103,12 @@ static class E
     }
     static string Log => Path.Combine(data, "紀錄.txt");
     static string LogText() { using (var s = new FileStream(Log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) using (var r = new StreamReader(s)) return r.ReadToEnd(); }
-    static void Run() { app = Process.Start(new ProcessStartInfo(exe, $"--tray --data \"{data}\"") { UseShellExecute = false }); Thread.Sleep(1800); }
+    static void Run(bool visible = false)
+    {
+        string mode = visible ? "" : "--tray ";
+        app = Process.Start(new ProcessStartInfo(exe, $"{mode}--data \"{data}\"") { UseShellExecute = false });
+        Thread.Sleep(1800);
+    }
     static void Quit() { Process.Start(new ProcessStartInfo(exe, $"--quit --data \"{data}\"") { UseShellExecute = false }).WaitForExit(10000); app.WaitForExit(5000); }
 
     static string Want(string code, int menu, bool hold, int[] dirs)
@@ -138,7 +145,7 @@ static class E
             Rectangle a = new Rectangle(78, 1119, 98, 98), b = new Rectangle(192, 1119, 98, 98);
             g.DrawImage(im, new Rectangle(0, 0, im.Width, im.Height)); g.DrawImage(im, a, b, GraphicsUnit.Pixel); g.DrawImage(im, b, a, GraphicsUnit.Pixel);
         }
-        int limit = Environment.GetEnvironmentVariable("CI") == null ? 1000 : 2000; // 要求是 1 秒。GitHub 借的電腦比較慢，放寬到 2 秒
+        const int limit = 1000;
         var on = numpad.Select(k => "0:" + k.ToString("X")).ToArray();
         // 按下時尚未監聽，切回遊戲後第一個重複訊號仍須放行，放開再按才可觸發。
         void ReturnHeld(int code, string name)
@@ -162,7 +169,13 @@ static class E
             var w = Stopwatch.StartNew();
             UI(() => { f.Pic = round == 1 ? im2 : im; f.Refresh(); });
             while (LogText().Split('\n').Count(l => l.Contains("選戰備畫面：")) == had && w.ElapsedMilliseconds < 5000) Thread.Sleep(10);
-            Ok(w.ElapsedMilliseconds < limit, $"畫面出現 4 個戰備到換好：{w.ElapsedMilliseconds} 毫秒（含第一次發現畫面，上限 {limit}）");
+            long elapsed = w.ElapsedMilliseconds;
+            var written = LogText().Split('\n').Where(l=>l.Contains("選戰備畫面：")).Skip(had).FirstOrDefault();
+            int[] order = round == 1 ? new[]{1,0,3,4} : new[]{0,1,3,4};
+            int[] positions = { 7,8,4,5 };
+            bool correctSlots = written != null && order.Select((index,i) =>
+                written.Contains("數字鍵盤 "+positions[i]+"="+cells[index].Split(':')[0])).All(ok=>ok);
+            Ok(correctSlots && elapsed <= limit, $"第 {round+1} 輪四格送鍵設定核對 {correctSlots}，換好 {elapsed} 毫秒（上限 {limit}）");
             UI(() => { f.Pic = mi; f.Refresh(); });
             Thread.Sleep(round < 2 ? 5600 : 1000);
         }
@@ -211,10 +224,13 @@ static class E
         s1 = Fire(() => Tap(0x4F), 5);
         Ok(s1 == Want("UDRLU", 0x10, false, arrows), "切回來馬上能用");
         // 5. 延遲
-        for (int i = 0; i < 25; i++) Fire(() => Tap(0x50, 15), 4);
+        lat.Clear();
+        int correct = 0;
+        for (int i = 0; i < 25; i++) if (Fire(() => Tap(0x50, 15), 4) == Want("DDUR", 0x10, false, arrows)) correct++;
+        Ok(correct == 25 && lat.Count == 25, $"連續 25 次測量每次都須完整收到補給鍵序，收到 {correct} 次");
         lat.Sort();
         Console.WriteLine($"　　按下到遊戲視窗收到第一鍵：{lat.Count} 次，中間值 {lat[lat.Count / 2]:F2}，95% 在 {lat[(int)(lat.Count * 0.95)]:F2}，最慢 {lat.Last():F2} 毫秒（含測試視窗自己收訊息的時間）");
-        Ok(lat[(int)(lat.Count * 0.95)] < 10, "95% 在 10 毫秒內");
+        Ok(lat.Count == 25 && lat[(int)(lat.Count * 0.95)] <= 10, "95% 在 10 毫秒內");
         app.Refresh();
         Console.WriteLine($"　　記憶體：工作集 {app.WorkingSet64 / 1048576} MB，私有 {app.PrivateMemorySize64 / 1048576} MB；備援 " + string.Join("、", Process.GetProcessesByName("HD2Hotkeys").Where(p => p.Id != app.Id).Select(p => p.WorkingSet64 / 1048576 + " MB")));
         Quit();
@@ -303,22 +319,152 @@ static class E
         Quit();
     }
 
+    // 與一般回歸分開執行。固定假視窗，CPU 只計入快捷鍵程式，排除換圖和測試工具本身。
+    static void Measure(string[] args)
+    {
+        Setup(numpad.Select(k => "0:" + k.ToString("X")).ToArray(), 0x10, false, arrows);
+        using (var card = Image.FromFile(args[1]))
+        using (var scene = Image.FromFile(args[2]))
+        {
+            Bitmap Overlay(string file)
+            {
+                var copy = new Bitmap(scene);
+                using (var g = Graphics.FromImage(copy))
+                using (var hud = Image.FromFile(file)) g.DrawImageUnscaled(hud, 56, 43);
+                return copy;
+            }
+            using (var open = Overlay(args[5]))
+            using (var changed = Overlay(args[6]))
+            {
+                void Show(Image im) => UI(() => { f.Pic = im; f.Refresh(); });
+                Show(scene);
+                Run(visible:true);
+                try
+                {
+                    // 等到快捷鍵主畫面確實出現，再讓假遊戲取得焦點。兩個版本皆先完成相同的暖機。
+                    var startup = Stopwatch.StartNew();
+                    while (app.MainWindowHandle==IntPtr.Zero && startup.ElapsedMilliseconds<10000)
+                    {
+                        if (app.HasExited) throw new InvalidOperationException("快捷鍵程序提前結束");
+                        Thread.Sleep(100); app.Refresh();
+                    }
+                    if (app.MainWindowHandle==IntPtr.Zero) throw new InvalidOperationException("主畫面尚未出現");
+                    var game = IntPtr.Zero;
+                    UI(()=>game=f.Handle);
+                    for (int attempt=0; attempt<4; attempt++)
+                    {
+                        Focus(f);
+                        Thread.Sleep(250);
+                        if (GetForegroundWindow()==game) break;
+                    }
+                    if (GetForegroundWindow()!=game)
+                    {
+                        GetWindowThreadProcessId(GetForegroundWindow(),out uint pid);
+                        throw new InvalidOperationException($"假遊戲視窗未取得前景，前景程序 {pid}，面板程序 {app.Id}");
+                    }
+                    Thread.Sleep(1800);
+                    Show(card);
+                    var firstCard=Stopwatch.StartNew();
+                    while(firstCard.ElapsedMilliseconds<5000 && !LogText().Contains("選戰備畫面：")) Thread.Sleep(20);
+                    Console.WriteLine($"APP_START front={GetForegroundWindow()==game} card_ms={firstCard.ElapsedMilliseconds}");
+                    if (GetForegroundWindow()!=game || !LogText().Contains("選戰備畫面："))
+                        throw new InvalidOperationException("未確認前景偵測 " + LogText());
+                    Thread.Sleep(600);
+                    void Sample(string name, Image first, Image next)
+                    {
+                        Show(first);
+                        Thread.Sleep(1800);
+                        app.Refresh();
+                        var start = app.TotalProcessorTime;
+                        var watch = Stopwatch.StartNew();
+                        long peak = 0;
+                        for (int i = 0; i < 10; i++)
+                        {
+                            if (next != null) Show((i & 1) == 0 ? next : first);
+                            Thread.Sleep(640);
+                            UI(() => { if (GetForegroundWindow() != f.Handle) throw new InvalidOperationException("前景視窗已改變"); });
+                            app.Refresh();
+                            peak = Math.Max(peak, app.WorkingSet64);
+                        }
+                        double cpu = (app.TotalProcessorTime - start).TotalMilliseconds / watch.Elapsed.TotalSeconds;
+                        Console.WriteLine($"APP {name} cpu_ms/s={cpu:F2} peak_sample_MiB={peak/1048576.0:F1} private_MiB={app.PrivateMemorySize64/1048576.0:F1}");
+                    }
+                    // 量測以外才讀取快捷鍵自己的無障礙資訊，確認看見的確實是這一格的狀態與時間。
+                    void Verify(string item, string phase, int min, int max)
+                    {
+                        app.Refresh();
+                        var window = A11y.AutomationElement.FromHandle(app.MainWindowHandle);
+                        var nodes = window.FindAll(A11y.TreeScope.Descendants,
+                            new A11y.PropertyCondition(A11y.AutomationElement.ControlTypeProperty, A11y.ControlType.Button));
+                        var labels = nodes.Cast<A11y.AutomationElement>().Select(e=>e.Current.Name).Where(s=>s.Contains(item)).ToArray();
+                        Console.WriteLine("APP_VERIFY " + item + " " + string.Join(" / ",labels));
+                        bool valid = labels.Any(s=>{
+                            if (!s.Contains(phase)) return false;
+                            var t = s.Split(' ').Last().Split(':');
+                            return t.Length==2 && int.TryParse(t[0],out int m) && int.TryParse(t[1],out int sec)
+                                && m*60+sec>=min && m*60+sec<=max;
+                        });
+                        Ok(valid, "前景測試畫面與格子一致 " + item + " " + phase);
+                    }
+                    Sample("mission", scene, null);
+                    Sample("menu", open, null);
+                    Verify("傳送背包","冷卻中",274,288);
+                    Sample("switch", open, changed);
+                    Show(changed);
+                    Thread.Sleep(2100);
+                    Verify("重新補給","冷卻中",5,16);
+                    lat.Clear();
+                    int complete=0;
+                    for (int i=0;i<25;i++) if (Fire(()=>Tap(0x50,15),4)==Want("DDUR",0x10,false,arrows)) complete++;
+                    lat.Sort();
+                    double p95=lat.Count==25 ? lat[23] : double.PositiveInfinity;
+                    Ok(complete==25 && p95<=10, $"APP_KEYS complete={complete}/25 p95_ms={p95:F2}");
+                }
+                finally
+                {
+                    Quit();
+                    UI(() => { f.Pic = null; f.Refresh(); });
+                    if (!app.HasExited) throw new InvalidOperationException("上一次量測的程式未關閉");
+                    app.Dispose();
+                    app = null;
+                }
+            }
+        }
+    }
+
+    static void Compare(string[] args)
+    {
+        // 兩版沿用同一個假遊戲視窗與訊息迴圈。兩個產品程序分開啟動，資料也隔離。
+        string folder = data;
+        for (int i=0;i<2;i++)
+        {
+            exe = Path.GetFullPath(i==0 ? args[0] : args[7]);
+            data = Path.Combine(folder,i==0 ? "base" : "current");
+            Console.WriteLine("BINARY " + FileVersionInfo.GetVersionInfo(exe).ProductVersion);
+            Clear();
+            Measure(args);
+        }
+    }
+
     [STAThread]
     static int Main(string[] a)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
         SetProcessDpiAwarenessContext(new IntPtr(-4));
         exe = Path.GetFullPath(a[0]); dir = Path.GetFullPath(a[3]); data = Path.Combine(dir, "data-" + DateTime.Now.ToString("HHmmss"));
-        var scr = a.Length > 4 ? Screen.AllScreens[int.Parse(a[4])] : Screen.PrimaryScreen;
+        bool measure = a.Length == 8 && a[4] == "--perf";
+        if (measure && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
+            throw new InvalidOperationException("限遠端測試桌面");
+        var scr = !measure && a.Length > 4 ? Screen.AllScreens[int.Parse(a[4])] : Screen.PrimaryScreen;
         var b = scr.Bounds;
-        if (a.Length > 5) { var p = a[5].Split('x'); b = new Rectangle(b.X + 60, b.Y + 40, int.Parse(p[0]), int.Parse(p[1])); }
+        if (!measure && a.Length > 5) { var p = a[5].Split('x'); b = new Rectangle(b.X + 60, b.Y + 40, int.Parse(p[0]), int.Parse(p[1])); }
         Console.WriteLine($"假遊戲視窗 {b.Width}×{b.Height} 在 {b.X},{b.Y}");
         f = new Fake("HELLDIVERS™ 2", b);
         other = new Fake("別的視窗", new Rectangle(b.X + 100, b.Y + 100, 500, 300));
         f.Load += (o, e) =>
         {
             other.Show(); other.SendToBack();
-            var t = new Thread(() => { try { Tests(a[1], a[2]); } catch (Exception x) { fail++; Console.WriteLine("★ 測試中斷 " + x); try { app?.Kill(); } catch { } } finally { UI(() => f.Close()); } }) { IsBackground = true };
+            var t = new Thread(() => { try { if (measure) Compare(a); else Tests(a[1], a[2]); } catch (Exception x) { fail++; Console.WriteLine("★ 測試中斷 " + x); try { app?.Kill(); } catch { } } finally { UI(() => f.Close()); } }) { IsBackground = true };
             t.Start();
         };
         Application.Run(f);

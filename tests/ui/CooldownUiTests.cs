@@ -1,4 +1,7 @@
 using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -68,7 +71,7 @@ static partial class U
         b.SetHand(3, Data.Find("軌道雷射"));
         Call(w, "Draw");
         void Paint(int i, CooldownPhase phase, int seconds = -1, double fraction = -1, bool manual = false) =>
-            Call(Cell(i), "ShowCooldown", new CooldownReading(b.Cells[i].Now.Id, phase, seconds, fraction, manual));
+            Call(Cell(i), "ShowCooldown", new CooldownReading(b.Cells[i].Now.Id, phase, seconds, fraction, manual), 0L, false);
         Paint(0, CooldownPhase.Cooling, 225, .90);
         Paint(1, CooldownPhase.Ready);
         Paint(2, CooldownPhase.Inbound, 7, .6);
@@ -86,6 +89,10 @@ static partial class U
         var color = ((SolidColorBrush)Shade(0).Background).Color;
         Is(Shade(0).RenderTransformOrigin.Y == 1 && color.A > 0 && color.A < 255 && color.R + color.G + color.B == 0 &&
             Fill(0) == .9 && Fill(3) == .12 && Fill(1) == 0 && Fill(4) == 0 && Fill(6) == 0, "黑色半透明遮罩從上往下退去，已就緒、預計就緒和待確認不被遮住");
+        var spoken = Label(0);
+        Paint(0, CooldownPhase.Cooling, 225, .84);
+        Is(Fill(0) == .84 && ReferenceEquals(spoken, Label(0)), "同一秒只校正遮罩時保留原本的朗讀文字");
+        Paint(0, CooldownPhase.Cooling, 225, .90);
         double first = Fill(2);
         Paint(2, CooldownPhase.Inbound, 1, .1);
         Is(Fill(8) < first && first < Fill(2) && Fill(2) <= 1, "啟動到抵達時黑色遮罩逐漸填滿，不會誤亮就緒");
@@ -113,6 +120,93 @@ static partial class U
         b.Undo(); Call(w, "Draw");
     }
 
+    static void RunDispatcher(int ms)
+    {
+        var frame = new DispatcherFrame();
+        var end = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+        end.Tick += (o, e) => { end.Stop(); frame.Continue = false; };
+        end.Start();
+        Dispatcher.PushFrame(frame);
+    }
+
+    // ui.exe 輸出資料夾 --perf。新舊版共用此入口，測量顯示九格的程序，不啟動遊戲或送鍵。
+    static async System.Threading.Tasks.Task CooldownPerf(Settings settings, string dir)
+    {
+        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true") throw new InvalidOperationException("限遠端測試桌面");
+        Console.WriteLine("UI_START 載入畫面與計時設定");
+        AppDomain.MonitoringIsEnabled = true;
+        settings.Ready = true;
+        settings.Cells = Settings.Layout(0).Select((key, i) => new CellSave { On = key.Save(), Fixed = Data.All[i].Name }).ToArray();
+        using (var engine = new Engine { Paused = true })
+        using (var b = new Brain(engine, settings))
+        using (var process = Process.GetCurrentProcess())
+        {
+            // 實際使用時焦點留在遊戲，九格保持可見，不需要向桌面要求前景。
+            Console.WriteLine("UI_START 建立九格");
+            var w = new MainWindow(settings, engine, b, null) { ShowActivated = false };
+            var timer = Field<DispatcherTimer>(w, "cooldownTimer");
+            var cells = Enumerable.Range(0, 9).Select(i => SlotButton(w, i)).ToArray();
+            w.Show();
+            Console.WriteLine("UI_START 預熱九格");
+            await System.Threading.Tasks.Task.Delay(500);
+            Console.WriteLine("UI_START 錯開九格的換秒時間");
+            for (int i = 0; i < cells.Length; i++)
+            {
+                b.SetCooldown(b.MatchVersion, i, b.Cells[i].Now, 95 + i * 9);
+                await System.Threading.Tasks.Task.Delay(105);
+            }
+            await System.Threading.Tasks.Task.Delay(2000);
+            Console.WriteLine("UI_START 驗證可見時間和遮罩");
+
+            int Seconds(int i)
+            {
+                var cell = cells[i];
+                string digits = Field<TextBlock>(cell, "timeText").Text;
+                var parts = digits.Split(':');
+                if (parts.Length != 2 || !int.TryParse(parts[0], out int m) || !int.TryParse(parts[1], out int s)) return -1;
+                var reading = b.GetCooldown(b.Cells[i].Now);
+                int displayed = m * 60 + s;
+                double cover = ((ScaleTransform)Field<Border>(cell, "shade").RenderTransform).ScaleY;
+                // 計時器可能剛好在排隊，顯示最多落後一個整秒。
+                if (!cell.IsVisible || cell.ActualWidth <= 0 || !AutomationProperties.GetName(cell).EndsWith(" " + digits) ||
+                    reading.Phase != CooldownPhase.Cooling || displayed < reading.Seconds || displayed > reading.Seconds + 1 ||
+                    Math.Abs(cover - reading.Fraction) * (95 + i * 9) > 1.2) return -1;
+                return displayed;
+            }
+            var before = Enumerable.Range(0, 9).Select(Seconds).ToArray();
+            Is(timer.IsEnabled && before.All(x => x > 0), "量測開始時九格皆顯示倒數，遮罩與朗讀符合時間");
+            int ticks = 0;
+            timer.Tick += (o, e) => ticks++;
+            var domain = AppDomain.CurrentDomain;
+            var watch = new Stopwatch();
+            int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+            long allocated = domain.MonitoringTotalAllocatedMemorySize;
+            var cpu = process.TotalProcessorTime;
+            watch.Start();
+            await System.Threading.Tasks.Task.Delay(12000);
+            watch.Stop();
+            double cpuMs = (process.TotalProcessorTime - cpu).TotalMilliseconds;
+            allocated = domain.MonitoringTotalAllocatedMemorySize - allocated;
+            g0 = GC.CollectionCount(0) - g0;
+            g1 = GC.CollectionCount(1) - g1;
+            g2 = GC.CollectionCount(2) - g2;
+            process.Refresh();
+            const string header = "elapsed_ms,cpu_ms,cpu_ms_per_s,working_set_bytes,private_bytes,peak_working_set_bytes,allocated_bytes,gen0,gen1,gen2,animation,render_tier,ticks";
+            string row = string.Format(CultureInfo.InvariantCulture, "{0:F1},{1:F2},{2:F2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12}",
+                watch.Elapsed.TotalMilliseconds, cpuMs, cpuMs / watch.Elapsed.TotalSeconds, process.WorkingSet64,
+                process.PrivateMemorySize64, process.PeakWorkingSet64, allocated, g0, g1, g2,
+                SystemParameters.ClientAreaAnimation ? 1 : 0, RenderCapability.Tier >> 16, ticks);
+            var after = Enumerable.Range(0, 9).Select(Seconds).ToArray();
+            Is(timer.IsEnabled && ticks > 0 && after.Select((x, i) => x > 0 && before[i] - x >= 10).All(ok => ok),
+                "量測期間九格皆持續倒數，結束時時間、遮罩與朗讀符合時鐘");
+            File.WriteAllLines(Path.Combine(dir, "ui-perf.csv"), new[] { header, row });
+            Console.WriteLine("UI_PERF " + string.Join(" ", header.Split(',').Zip(row.Split(','), (k, v) => k + "=" + v)));
+            w.Quit = true;
+            w.Close();
+            Is(!timer.IsEnabled, "關閉視窗後停止倒數計時器");
+        }
+    }
+
     // 僅隨原有的 GitHub Windows 互動測試執行。
     static void CooldownKeyboard(MainWindow w, Brain b)
     {
@@ -122,6 +216,8 @@ static partial class U
         var cell = SlotButton(w, 7);
         var timer = Field<DispatcherTimer>(w, "cooldownTimer");
         var input = (TextBox)w.FindName("CooldownInput");
+        var mask = (ScaleTransform)Field<Border>(cell, "shade").RenderTransform;
+        void Drain() => w.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         void Press(UIElement el, InputKey key) => el.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w),
             Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
         cell.Focus();
@@ -135,26 +231,47 @@ static partial class U
         input.Text = "1:30";
         Press(input, InputKey.Enter);
         Is(timer.IsEnabled && b.GetCooldown(s).Manual && cell.IsKeyboardFocused, "Enter 套用手動倒數並回到原格");
+        Drain();
+        var status = (TextBlock)w.FindName("StatusText");
+        status.Text = "只更新倒數";
+        System.Threading.Tasks.Task.Run(() => b.SetCooldown(b.MatchVersion, 7, s, 125)).GetAwaiter().GetResult();
+        Drain();
+        Is(status.Text == "只更新倒數" && AutomationProperties.GetName(cell).Contains("2:05") &&
+            mask.HasAnimatedProperties == SystemParameters.ClientAreaAnimation, "背景校時只更新倒數，遮罩遵守系統動畫設定");
+        b.SetCooldown(b.MatchVersion, 7, s, 90);
+        b.SetHand(7, s);
+        Drain();
+        Is(status.Text != "只更新倒數" && AutomationProperties.GetName(cell).Contains("只換這場") &&
+            AutomationProperties.GetName(cell).Contains("1:30"), "校時和配裝同時到達，保留配裝與最新時間的朗讀");
+        b.Undo();
+        Drain();
+        Is(AutomationProperties.GetName(cell).Contains("固定"), "復原同一圖示的配裝模式也更新朗讀");
         Call(w, "OnHistory", null, null);
-        Is(!timer.IsEnabled, "切到紀錄頁停止刷新倒數");
+        Is(!timer.IsEnabled && !mask.HasAnimatedProperties, "切到紀錄頁停止刷新倒數與遮罩動畫");
         Call(w, "OnHome", null, null);
-        Is(timer.IsEnabled, "回到首頁恢復倒數");
+        Is(timer.IsEnabled && mask.HasAnimatedProperties == SystemParameters.ClientAreaAnimation, "回到首頁恢復倒數與遮罩");
         w.WindowState = WindowState.Minimized;
-        w.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Is(!timer.IsEnabled, "最小化時停止刷新倒數");
+        Drain();
+        Is(!timer.IsEnabled && !mask.HasAnimatedProperties, "最小化時停止刷新倒數與遮罩動畫");
+        b.SetCooldown(b.MatchVersion, 7, s, 208);
         w.Front();
-        w.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Is(timer.IsEnabled, "還原視窗時繼續刷新倒數");
+        Drain();
+        Is(timer.IsEnabled && AutomationProperties.GetName(cell).Contains("3:28"), "還原視窗時讀取最小化期間的校時");
         w.Hide();
-        Is(!timer.IsEnabled, "縮到系統匣停止刷新倒數");
+        Is(!timer.IsEnabled && !mask.HasAnimatedProperties, "縮到系統匣停止刷新倒數與遮罩動畫");
+        int posted = 0;
+        void Count(object sender, DispatcherHookEventArgs args)
+        {
+            if (args.Operation.Priority == DispatcherPriority.Background) posted++;
+        }
+        w.Dispatcher.Hooks.OperationPosted += Count;
         b.SetCooldown(b.MatchVersion, 7, s, 1);
+        w.Dispatcher.Hooks.OperationPosted -= Count;
+        Is(posted == 0, "縮到系統匣接收校時不喚醒視窗");
         w.Front();
         var foreground = new Window { Width = 240, Height = 100, Title = "測試九格失焦" };
         foreground.Show(); foreground.Activate();
-        var frame = new DispatcherFrame();
-        var end = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
-        end.Tick += (o, e) => { end.Stop(); frame.Continue = false; };
-        end.Start(); Dispatcher.PushFrame(frame);
+        RunDispatcher(1600);
         Is(!w.IsActive && w.IsVisible && AutomationProperties.GetName(cell).Contains("預計就緒") && !timer.IsEnabled,
             "首頁失焦仍可倒數，到零只顯示預計就緒，沒有後續變化便停表");
         foreground.Close();

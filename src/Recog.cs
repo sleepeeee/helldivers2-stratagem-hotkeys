@@ -52,7 +52,9 @@ namespace HD2Hotkeys
         readonly int[] common = { Data.Find(Data.Sos).Id, Data.Find(Data.Resupply).Id };
         readonly Dictionary<long, Img> tpl = new Dictionary<long, Img>();
         readonly Dictionary<int, Tuple<Img, Slot>> last = new Dictionary<int, Tuple<Img, Slot>>();
-        Img seen;
+        Img seen, anchorTemplate, anchorRegion;
+        int anchorX, anchorY;
+        float anchorScore;
         public readonly List<Slot> Rows = new List<Slot>(); // 測試用：上次讀選單每一列的分數
         public bool Soft;       // 遊戲視窗很小，圖示是放大來的，本來就比較糊
         public int Hide = -1;   // 測試用：假裝名單裡沒有這一個
@@ -62,12 +64,16 @@ namespace HD2Hotkeys
 
         // ---------- 樣板 ----------
         /// <summary>第 i 個圖示縮成 size、去掉外圈 band。kind：0 原色、1 相似度用、2 相似度用（一半大小）。</summary>
-        Img Tpl(int i, int size, int band, int kind)
+        Img Tpl(int i, int size, int band, int kind, Img original = null)
         {
             long key = ((long)kind << 40) | ((long)band << 30) | ((long)size << 12) | (long)i;
             if (tpl.TryGetValue(key, out var t)) return t;
             if (tpl.Count > 1500) tpl.Clear();
-            var plain = Data.Load(i).Area(size, size).Crop(band, band, size - band, size - band);
+            if (!tpl.TryGetValue(key & ((1L << 40)-1), out var plain))
+            {
+                plain = (original ?? Data.Load(i)).Area(size, size);
+                if (band > 0) plain = plain.Crop(band, band, size - band, size - band);
+            }
             tpl[key] = t = kind == 0 ? plain : kind == 1 ? plain.Normal() : plain.Half().Normal();
             return t;
         }
@@ -75,36 +81,63 @@ namespace HD2Hotkeys
         /// <summary>先把這個畫面高度會用到的樣板做好，選戰備時就不用等。</summary>
         public void Prepare(int h)
         {
-            foreach (var place in new[] { Mis, Own })
+            // 同張原圖只解碼一次，再做兩種尺寸。只保留搜尋用的半尺寸樣板。
+            int taskSize = R(Mis[2] * h / RefH), ownSize = R(Own[2] * h / RefH);
+            for (int i = 0; i < Data.Icons; i++)
             {
-                int size = R(place[2] * h / RefH), band = R(size * Band);
-                for (int i = 0; i < Data.Icons; i++) Tpl(i, size, band, 2);
+                var original = Data.Load(i);
+                Tpl(i, taskSize, R(taskSize*Band), 2, original);
+                Tpl(i, ownSize, R(ownSize*Band), 2, original);
             }
         }
 
-        public void Forget() { tpl.Clear(); last.Clear(); lastStatus.Clear(); seen = null; offsetX = offsetY = 0; }
+        public void Forget()
+        {
+            ForgetMatch();
+            tpl.Clear();
+            anchorTemplate = inner = coarseImage = leveled = null;
+            offsetX = offsetY = 0;
+        }
+
+        public void ForgetMatch()
+        {
+            last.Clear(); lastStatus.Clear(); text.Forget(); Rows.Clear();
+            seen = anchorRegion = null;
+        }
 
         // ---------- 認一格 ----------
         /// <summary>粗選：全部圖示縮一半比一次，回傳最像的 4 個 {第幾個, 大約 x, 大約 y}。</summary>
+        Img inner, coarseImage, leveled;
+        readonly Img.Search search = new Img.Search();
         List<int[]> Closest(Img win, int size, int band)
         {
-            var a = win.Half();
-            var all = new List<Tuple<float, int[]>>();
+            var a = coarseImage = win.Half(coarseImage);
+            // 只保留四名，平手照圖鑑順序，與穩定排序後取前四名一致。
+            var best = new float[4];
+            var top = new List<int[]>(4);
             for (int i = 0; i < Data.Icons; i++)
             {
                 if (i == Hide) continue;
                 var t = Tpl(i, size, band, 2);
                 if (a.W < t.W || a.H < t.H) return new List<int[]>();
-                float v = a.Best(t, out int x, out int y);
-                all.Add(Tuple.Create(v, new[] { i, x * 2, y * 2 }));
+                if (top.Count == 0) search.Prepare(a, t.W, t.H);
+                float v = search.Best(t, out int x, out int y);
+                int rank = top.Count;
+                while (rank > 0 && v > best[rank-1]) rank--;
+                if (rank == 4) continue;
+                if (top.Count < 4) top.Add(new int[3]);
+                int[] next = top[top.Count-1];
+                for (int j = top.Count-1; j > rank; j--) { top[j]=top[j-1]; best[j]=best[j-1]; }
+                next[0] = i; next[1] = x*2; next[2] = y*2;
+                top[rank] = next; best[rank] = v;
             }
-            return all.OrderByDescending(v => v.Item1).Take(4).Select(v => v.Item2).ToList();
+            return top;
         }
 
         Slot Identify(Img cell, int size, float floor, float min, float sure = Sure, float margin = Margin, float oddMax = 999)
         {
             int band = R(size * Band), side = size - 2 * band;
-            var win = cell.Crop(band, band, cell.W - band, cell.H - band);
+            var win = inner = cell.Crop(band, band, cell.W - band, cell.H - band, inner);
             if (win.W < side || win.H < side) return default(Slot);
             var sc = new List<Tuple<float, int>>();
             foreach (var c in Closest(win, size, band)) // 只在各自大約位置的前後 2 點細比
@@ -180,9 +213,10 @@ namespace HD2Hotkeys
             {
                 int size = R(p[2] * f), pad = Math.Max(2, R(4 * f));
                 int x0 = R((p[0] + p[3] * k) * f) - ox - pad, y0 = R(p[1] * f) - oy - pad;
-                var win = a.Crop(x0, y0, x0 + size + 2 * pad, y0 + size + 2 * pad);
+                int width = size + 2*pad;
+                if (last.TryGetValue(who, out var was) && a.SameRegion(was.Item1,x0,y0,width,width)) return was.Item2;
+                var win = a.Crop(x0, y0, x0 + width, y0 + width, was?.Item1);
                 if (win.P.Length == 0) return default(Slot);
-                if (last.TryGetValue(who, out var was) && was.Item1.Same(win)) return was.Item2; // 這一格沒變，不用再認
                 var r = Identify(win, size, EmptyMax, CardMin, Sure, Clear, who >= 100 ? OwnOdd : Soft ? 62 : MisOdd);
                 last[who] = Tuple.Create(win, r);
                 return r;
@@ -224,9 +258,28 @@ namespace HD2Hotkeys
             // coarse：a 已經縮一半，拿來粗找
             int size = R(RowSize * s * f), m = R(28 * f), cut = R(size * 0.55); // 右下角會被次數蓋住，只看上半部
             int x0 = Math.Max(0, R((RowX*s + offsetX - 14)*f) - ox), y0 = Math.Max(0, R((RowY*s + offsetY - 14)*f) - oy);
-            var t = Tpl(anchor, size, 0, 0).Crop(0, 0, size, cut);
-            if (coarse) return a.Best(t.Half().Normal(), x0 / 2, y0 / 2, (x0 + m) / 2, (y0 + m) / 2, out bx, out by);
-            return a.Best(t.Normal(), x0, y0, x0 + m, y0 + m, out bx, out by);
+            if (coarse)
+            {
+                var t = Tpl(anchor, size, 0, 0).Crop(0, 0, size, cut);
+                return a.Best(t.Half().Normal(), x0 / 2, y0 / 2, (x0 + m) / 2, (y0 + m) / 2, out bx, out by);
+            }
+            if (anchorTemplate == null || anchorTemplate.W != size)
+            {
+                anchorTemplate = Tpl(anchor,size,0,0).Crop(0,0,size,cut).Normal();
+                anchorRegion = null;
+            }
+            // 小塊定位與完整畫面分別檢查。搜尋區有任何變化就重新找全域最佳位置。
+            if (s != HudScale || x0+m+size > a.W || y0+m+cut > a.H)
+                return a.Best(anchorTemplate,x0,y0,x0+m,y0+m,out bx,out by);
+            if (a.SameRegion(anchorRegion,x0,y0,m+size,m+cut,true))
+            {
+                bx=anchorX+x0; by=anchorY+y0;
+                return anchorScore;
+            }
+            anchorScore = a.Best(anchorTemplate,x0,y0,x0+m,y0+m,out bx,out by);
+            anchorX=bx-x0; anchorY=by-y0;
+            anchorRegion=a.Crop(x0,y0,x0+m+size,y0+m+cut,anchorRegion);
+            return anchorScore;
         }
 
         /// <summary>找選單最上面的「增援」，順便量介面縮放。找不到回傳 false。</summary>

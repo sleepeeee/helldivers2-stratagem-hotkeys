@@ -16,7 +16,13 @@ function Say($ok, $t) { if (-not $ok) { $script:bad++ }; $l = $(if ($ok) { '過�
 
 $was = @(Get-Process HD2Hotkeys -ErrorAction SilentlyContinue).Count -gt 0
 $had = Test-Path $app
-$boot = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name HD2Hotkeys -ErrorAction SilentlyContinue).HD2Hotkeys
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function Read-BootValue {
+    if (-not (Test-Path -LiteralPath $run -ErrorAction Stop)) { return $null }
+    $item = Get-Item -LiteralPath $run -ErrorAction Stop
+    try { return $item.GetValue('HD2Hotkeys') } finally { $item.Dispose() }
+}
+$boot = Read-BootValue
 $keep = "$cfg.測試前"
 if (Test-Path $keep) { Say $false "上次測試沒還原，請先看 $keep"; exit 1 }
 if ($had) { Start-Process "$app\HD2Hotkeys.exe" '--quit' -Wait; Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait; Start-Sleep 3 }
@@ -61,14 +67,27 @@ Say ((Test-Path "$cfg\設定.json") -and (Test-Path "$cfg\更新測試.txt") -an
 # 移除：開著的時候移除
 $q = Start-Process "$app\HD2Hotkeys.exe" '--tray' -PassThru
 Start-Sleep 3
-Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' HD2Hotkeys "`"$app\HD2Hotkeys.exe`" --tray"
+# 乾淨帳戶可能連 Run 都沒有。先確認測試值真的存在，才能驗證移除。
+$bootWritten = $false
+try {
+    if (-not (Test-Path -LiteralPath $run -ErrorAction Stop)) {
+        New-Item -Path $run -ErrorAction Stop | Out-Null
+    }
+    $command = "`"$app\HD2Hotkeys.exe`" --tray"
+    Set-ItemProperty -LiteralPath $run -Name HD2Hotkeys -Value $command -ErrorAction Stop
+    $bootWritten = (Read-BootValue) -ceq $command
+    Say $bootWritten "移除前已讀回正確的開機啟動指令"
+} catch { Say $false "建立開機啟動測試值失敗，$($_.Exception.Message)" }
 $p = Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
 Start-Sleep 3
 $q.Refresh()
 Say ($q.HasExited) "移除：開著的程式會先關掉"
 Say (-not (Test-Path $app) -and -not (Test-Path $key)) "移除後程式資料夾和安裝紀錄都不見了"
 Say (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\絕地自動戰備快捷鍵")) "開始功能表的捷徑不見了"
-Say ($null -eq (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name HD2Hotkeys -ErrorAction SilentlyContinue)) "開機啟動的紀錄清掉了"
+try {
+    $after = Read-BootValue
+    Say ($bootWritten -and $p.ExitCode -eq 0 -and $null -eq $after) "開機啟動的紀錄清掉了"
+} catch { Say $false "移除後讀取開機啟動值失敗，$($_.Exception.Message)" }
 Say (Test-Path "$cfg\設定.json") "安靜移除時，設定有留著（一般移除會問）"
 $env:PATH = $oldPath
 
@@ -77,7 +96,7 @@ if (Test-Path $cfg) { Move-Item $cfg "$env:TEMP\HD2Hotkeys_test_$(Get-Date -Form
 if (Test-Path $keep) { Move-Item $keep $cfg }
 if ($had) {
     $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-    if ($boot) { Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' HD2Hotkeys $boot }
+    if ($null -ne $boot) { Set-ItemProperty -LiteralPath $run -Name HD2Hotkeys -Value $boot -ErrorAction Stop }
     Say ($p.ExitCode -eq 0 -and (Test-Path "$cfg\設定.json")) "裝回新版，原本的設定放回來了"
     if (-not $Quiet) { & "$PSScriptRoot\idle_cpu.ps1" "$app\HD2Hotkeys.exe" $cfg | ForEach-Object { Write-Host $_; Add-Content $out $_ -Encoding UTF8 } }
     if ($was) { Start-Process "$app\HD2Hotkeys.exe" '--tray' }

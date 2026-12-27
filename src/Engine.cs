@@ -33,7 +33,13 @@ namespace HD2Hotkeys
 
         public volatile Plan Plan = new Plan();
         volatile Bind[] binds = new Bind[0];
-        volatile bool paused, playing, capturing;
+        volatile bool paused, playing, capturing, quickPaused;
+        IntPtr captureWindow;
+        public volatile bool QuickPause;
+        public bool QuickAvailable => QuickPause && !Plan.Uses(Key.F10) && !binds.Any(b => b.On.Key == Key.F10);
+        public bool QuickPaused => quickPaused;
+        public event Action QuickChanged;
+        public readonly History History = new History();
 
         public IntPtr GameWindow { get; private set; }
         public bool InGame { get; private set; }
@@ -59,6 +65,7 @@ namespace HD2Hotkeys
 
         readonly bool[] eaten = new bool[0x3000];           // 按下時被攔下的鍵，放開時也要攔
         readonly bool[] held = new bool[0x3000];            // 真的手指按著的鍵
+        readonly HashSet<int> heldAtEntry = new HashSet<int>();
         readonly List<int> pressed = new List<int>();       // 程式自己按著、還沒放開的鍵
         readonly Guard guard = new Guard();
 
@@ -77,10 +84,20 @@ namespace HD2Hotkeys
             Post(WM_POKE); // 可能要多裝或拆掉滑鼠那一個
         }
 
-        public bool Paused { get => paused; set { paused = value; if (value) cancel.Set(); Post(WM_POKE); } }
+        public bool Paused
+        {
+            get => paused || quickPaused;
+            set { paused = value; quickPaused = false; if (value) cancel.Set(); Post(WM_POKE); }
+        }
 
         /// <summary>開始等使用者按一顆鍵。只在自己的視窗設定按鍵時用，按到就停。</summary>
-        public void Capture(bool on) { capturing = on; captureMod = 0; Post(WM_CAPTURE); }
+        public void Capture(IntPtr owner)
+        {
+            captureWindow = owner;
+            capturing = owner != IntPtr.Zero;
+            captureMod = 0;
+            Post(WM_CAPTURE);
+        }
 
         void Post(uint m) => Native.PostThreadMessage(tid, m, IntPtr.Zero, IntPtr.Zero);
 
@@ -129,11 +146,11 @@ namespace HD2Hotkeys
             if (on != InGame)
             {
                 InGame = on;
-                if (on) { cancel.Reset(); guard.Start(); Front.Set(); }
+                if (on) { guard.Start(); Front.Set(); }
                 else { cancel.Set(); Front.Reset(); }
                 FrontChanged?.Invoke(on);
             }
-            if (!paused && on && !playing) cancel.Reset();
+            if (!Paused && on && !playing) cancel.Reset();
             bool listen = on && !paused;
             var p = Plan;
             Hooks(capturing || listen, capturing || listen && (binds.Any(b => (b.On.Key & Key.Mouse) != 0) || p.Uses(Key.Middle) || p.Uses(Key.X1) || p.Uses(Key.X2)));
@@ -145,6 +162,10 @@ namespace HD2Hotkeys
             {
                 for (int i = 0; i < held.Length; i++) held[i] = eaten[i] = false;
                 foreach (int k in new[] { Key.LCtrl, Key.RCtrl, Key.LAlt, Key.RAlt, Key.LShift, Key.RShift, Key.LWin, Key.RWin }.Concat(Plan.All)) held[k] = Key.IsDown(k);
+                // 只在恢復監聽時查詢快捷鍵。切到別的視窗或手動暫停時仍完全不聽按鍵。
+                heldAtEntry.Clear();
+                foreach (var b in binds) Key.RememberDown(b.On.Key, heldAtEntry);
+                if (QuickAvailable) Key.RememberDown(Key.F10, heldAtEntry);
                 kb = Native.SetWindowsHookEx(13, kbProc, Native.GetModuleHandle(null), 0);
                 if (kb == IntPtr.Zero) Trouble?.Invoke("Windows 不讓程式聽按鍵（代號 " + Marshal.GetLastWin32Error() + "）。請重開程式。");
             }
@@ -164,7 +185,8 @@ namespace HD2Hotkeys
                     {
                         if (k.vk == 0x10 || k.vk == 0xA0 || k.vk == 0xA1) return new IntPtr(1);
                     }
-                    else if (Handle(Key.FromHook(k.vk, k.scan, (k.flags & 1) != 0), (k.flags & 0x80) != 0)) return new IntPtr(1);
+                    else if (Handle(Key.FromHook(k.vk, k.scan, (k.flags & 1) != 0), (k.flags & 0x80) != 0,
+                        heldAtEntry.Remove((int)k.vk))) return new IntPtr(1);
                 }
             }
             return Native.CallNextHookEx(IntPtr.Zero, n, w, l);
@@ -183,17 +205,31 @@ namespace HD2Hotkeys
         }
 
         /// <summary>處理一個真的按鍵。回傳 true 代表攔下來，遊戲收不到。</summary>
-        bool Handle(int code, bool up)
+        bool Handle(int code, bool up, bool alreadyDown = false)
         {
             if (code <= 0 || code >= held.Length) return false;
+            bool repeat = (held[code] || alreadyDown) && !up;
             held[code] = !up;
-            if (capturing) return CaptureKey(code, up);
+            if (capturing) return Native.GetForegroundWindow() == captureWindow && (repeat ? eaten[code] : CaptureKey(code, up));
             if (up)
             {
                 if (eaten[code]) { eaten[code] = false; return true; }
                 return playing && Plan.Uses(code);
             }
             if (eaten[code]) return true; // 按著不放的重複訊號
+            if (repeat) return playing && Plan.Uses(code); // 第一下放行的鍵，即使換了輔助鍵或暫停狀態也不重新判斷
+            if (paused || !InGame) return false;
+            if (code == Key.F10 && Mods == 0 && QuickAvailable && Native.GetForegroundWindow() == GameWindow)
+            {
+                // 手動暫停和首次設定仍然完全不聽鍵。只有玩家自己打開這項才留 F10。
+                eaten[code] = true;
+                quickPaused = !quickPaused;
+                if (quickPaused) cancel.Set();
+                else if (!playing) cancel.Reset();
+                QuickChanged?.Invoke();
+                return true;
+            }
+            if (quickPaused) return false;
             var b = Match(code);
             if (b != null)
             {
@@ -271,6 +307,7 @@ namespace HD2Hotkeys
                     Native.timeEndPeriod(1);
                     Post(WM_POKE);                                       // 讓那條執行緒重看一次，把「取消」清掉
                 }
+                History.Record(b, ok, ms);
                 Played?.Invoke(b, ok, ms);
                 if (stop) return;
             }

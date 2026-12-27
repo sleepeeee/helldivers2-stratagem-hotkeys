@@ -92,11 +92,12 @@ static class E
     static readonly string[] cells = { "軌道雷射:RDURD", "雷射大炮:DLDUL", ":", "傳送背包:DLRDLR", "炮手FRV:LDRDRDU", ":", "增援:UDRLU", "重新補給:DDUR", "SOS信標:UDRU" };
 
     /// <summary>寫設定檔。on：9 格的觸發鍵（輔助鍵:按鍵）。</summary>
-    static void Setup(string[] on, int menu, bool hold, int[] dirs, int menuWait = 200, int key = 50)
+    static void Setup(string[] on, int menu, bool hold, int[] dirs, int menuWait = 200, int key = 50, bool quick = false)
     {
         Directory.CreateDirectory(data);
         string c = string.Join(",", on.Select((o, i) => $"{{\"On\":\"{o}\",\"Fixed\":{(i == 6 ? "\"增援\"" : i == 7 ? "\"重新補給\"" : i == 8 ? "\"SOS信標\"" : "null")}}}"));
-        File.WriteAllText(Path.Combine(data, "設定.json"), $"{{\"Version\":1,\"Ready\":true,\"Cells\":[{c}],\"FollowGame\":false,\"Keys\":{{\"Menu\":{menu},\"Hold\":{(hold ? "true" : "false")},\"Dirs\":[{string.Join(",", dirs)}]}},\"MenuDown\":50,\"MenuWait\":{menuWait},\"KeyDown\":{key},\"KeyGap\":{key},\"CloseToTray\":true,\"TrayTold\":true,\"HudScale\":0}}", new UTF8Encoding(false));
+        string pause = quick ? "\"QuickPause\":true," : "";
+        File.WriteAllText(Path.Combine(data, "設定.json"), $"{{{pause}\"Version\":1,\"Ready\":true,\"Cells\":[{c}],\"FollowGame\":false,\"Keys\":{{\"Menu\":{menu},\"Hold\":{(hold ? "true" : "false")},\"Dirs\":[{string.Join(",", dirs)}]}},\"MenuDown\":50,\"MenuWait\":{menuWait},\"KeyDown\":{key},\"KeyGap\":{key},\"CloseToTray\":true,\"TrayTold\":true,\"HudScale\":0}}", new UTF8Encoding(false));
     }
     static string Log => Path.Combine(data, "紀錄.txt");
     static string LogText() { using (var s = new FileStream(Log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) using (var r = new StreamReader(s)) return r.ReadToEnd(); }
@@ -139,6 +140,16 @@ static class E
         }
         int limit = Environment.GetEnvironmentVariable("CI") == null ? 1000 : 2000; // 要求是 1 秒。GitHub 借的電腦比較慢，放寬到 2 秒
         var on = numpad.Select(k => "0:" + k.ToString("X")).ToArray();
+        // 按下時尚未監聽，切回遊戲後第一個重複訊號仍須放行，放開再按才可觸發。
+        void ReturnHeld(int code, string name)
+        {
+            Focus(other);
+            Sc(code, false); Thread.Sleep(90);
+            Focus(f); Clear();
+            Sc(code, false); Thread.Sleep(50); Sc(code, true); Thread.Sleep(350);
+            string got = Raw();
+            Ok(got == $"{code:X}v {code:X}^" && AllUp(), "從另一視窗按住 " + name + " 切回，重複訊號不觸發　" + got);
+        }
         Setup(on, 0x10, false, arrows);
         Run();
         // 1. 認圖換格
@@ -256,8 +267,39 @@ static class E
         Run();
         bool alive = !app.HasExited;
         Focus(f);
+        ReturnHeld(0x41, "F7");
         s1 = Fire(() => Tap(0x41), 5);
         Ok(alive && s1 == Want("UDRLU", 0x10, false, arrows), "設定檔壞掉：照樣打得開，而且用回備份的按鍵（F7 叫增援）");
+        Quit();
+
+        Setup(on, 0x10, false, arrows, quick: true);
+        Run(); Focus(f);
+        ReturnHeld(0x44, "F10");
+        ReturnHeld(0x4F, "數字鍵盤 1");
+        Tap(0x145); Thread.Sleep(80);
+        ReturnHeld(0x4F, "切換 NumLock 後的數字鍵盤 1");
+        Tap(0x145); Thread.Sleep(80);
+        Ok(Fire(() => Tap(0x4F), 5) == Want("UDRLU", 0x10, false, arrows), "切回來放開按鍵後可重新叫增援");
+        Clear();
+        Sc(0x44, false); Sc(0x44, false); Sc(0x44, true);
+        Thread.Sleep(120); Tap(0x4F); Thread.Sleep(500);
+        Ok(Raw() == "4Fv 4F^" && AllUp(), "F10 按住只暫停一次，原本快捷鍵回到遊戲");
+        Focus(other); Tap(0x44); Focus(f);
+        Clear(); Tap(0x4F); Thread.Sleep(250);
+        Ok(Raw() == "4Fv 4F^", "其他視窗的 F10 不會恢復遊戲快捷鍵");
+        Clear(); Sc(0x4F, false); Tap(0x44); Sc(0x4F, false); Sc(0x4F, true); Thread.Sleep(500);
+        Ok(Raw().StartsWith("4Fv") && Raw().EndsWith("4F^") && !Raw().Contains("10v") && AllUp(),
+           "暫停時按住 1，恢復後的重複訊號不誤叫增援，也不吃掉放開");
+        Clear(); Sc(0x2A, false); Sc(0x44, false); Sc(0x2A, true); Sc(0x44, false); Sc(0x44, true); Thread.Sleep(150);
+        Ok(Raw().Contains("44v") && Raw().Contains("44^") && AllUp(), "先放 Shift 再放 F10，不把重複訊號誤當暫停");
+        Ok(Fire(() => Tap(0x4F), 5) == Want("UDRLU", 0x10, false, arrows), "回遊戲再按 F10 恢復");
+        Clear(); Tap(0x4F); Thread.Sleep(100); Tap(0x44); Thread.Sleep(450);
+        Ok(AllUp() && !Raw().Contains("148v"), "輸入中暫停會中止剩餘方向，並放開按鍵");
+        Quit();
+        var used = (string[])on.Clone(); used[6] = "0:44";
+        Setup(used, 0x10, false, arrows, quick: true);
+        Run(); Focus(f);
+        Ok(Fire(() => Tap(0x44), 5) == Want("UDRLU", 0x10, false, arrows), "F10 撞鍵時保留原本增援");
         Quit();
     }
 

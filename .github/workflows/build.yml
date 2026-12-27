@@ -1,4 +1,4 @@
-# 打包和測試。在 Releases 頁按發佈、標籤是 v 開頭時，全部通過後把安裝檔放上去。
+# 推送 v 開頭的版本標籤後，打包與測試全部通過才發布安裝檔。
 name: 打包和測試
 on:
   push:
@@ -40,6 +40,8 @@ jobs:
           if grep -q ★ out/ui.log; then exit 1; fi
       - name: 從舊名字的 1.1.1 更新
         shell: pwsh
+        env:
+          HD2_TEST_HOST: ${{ runner.environment }}
         run: |
           Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.1.1/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old.exe"
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old.exe"
@@ -50,6 +52,14 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/install_test.ps1
           $r = Get-Content tests/private/install_result.txt -Encoding utf8
           if ($r -match '★' -or -not ($r -match '^結束')) { exit 1 }
+      - name: 從 1.1.2 更新並核對玩家設定
+        shell: pwsh
+        env:
+          HD2_TEST_HOST: ${{ runner.environment }}
+        run: |
+          Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.1.2/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old112.exe"
+          if ((Get-FileHash "$env:RUNNER_TEMP/old112.exe").Hash -ne 'cba7e3cb372033bbc814df5151a3a2ef90c13cec4777df10d85f8a03160416ea') { throw "1.1.2 檔案不符" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old112.exe" -SameTitle
   e2e:
     name: 假遊戲視窗跑整套流程
     runs-on: windows-latest
@@ -87,10 +97,18 @@ jobs:
           {
             echo "下載下面的 \`HD2Hotkeys_Setup.exe\`，點兩下安裝。安裝步驟和注意事項看[首頁說明](https://github.com/$GITHUB_REPOSITORY#readme)。"
             echo
-            echo "非官方工具。官方沒有說能不能用，帳號風險要自己承擔。"
+            if [[ "$TAG" == "v1.3.0" ]]; then
+              echo "### 九格直接看戰備冷卻"
+              echo
+              echo "- 依這場的配裝自動換格。抵達時圖示逐漸變暗，冷卻時黑色遮罩慢慢退去，旁邊顯示剩餘分秒。"
+              echo "- 綠字代表剛確認可用或手動標記。只靠倒數歸零會顯示「預計就緒」。右鍵點格子或按 Shift+F10 可校時。"
+              echo "- 新增戰備庫與練習、九格方案、紀錄與撞鍵檢查。保留原按鍵設定，戰備球由玩家親手投擲。"
+              echo
+              echo "新倒數用截圖和測試視窗驗證，還沒在真遊戲測過。縮放、語言、遮擋和任務效果可能影響辨識，請以遊戲為準。"
+              echo
+            fi
+            echo "本工具為玩家製作，安裝檔未簽章。請先核對來源與雜湊值，並自行衡量帳號風險。"
             echo
             echo "SHA-256：\`$(sha256sum dist/HD2Hotkeys_Setup.exe | cut -d' ' -f1)\`"
           } > notes.md
-          gh release view "$TAG" > /dev/null || gh release create "$TAG" --verify-tag --notes ""
-          gh release upload "$TAG" dist/HD2Hotkeys_Setup.exe
-          gh release edit "$TAG" --title "絕地自動戰備快捷鍵 ${TAG#v}" --notes-file notes.md
+          gh release create "$TAG" dist/HD2Hotkeys_Setup.exe --verify-tag --title "絕地自動戰備快捷鍵 ${TAG#v}" --notes-file notes.md

@@ -71,6 +71,7 @@ namespace HD2Hotkeys
             cfg = GameConfig.Read();
             if (set.FollowGame && cfg?.Keys != null) set.Keys = cfg.Keys;
             engine = new Engine { Plan = set.ToPlan(), Paused = !set.Ready }; // 還沒看過風險說明之前不送按鍵
+            engine.QuickPause = set.QuickEnabled(cfg);
             engine.Played += (b, ok, ms) => Log.Write($"{b.On} → {b.Strat.Name} {b.Strat.Code}　{(ok ? "送完" : "中途取消")}　第一鍵 {ms:F2} 毫秒");
             engine.Trouble += t => { Log.Write(t); Tell("有問題", t); };
             engine.FrontChanged += on => { if (on) ThreadPool.QueueUserWorkItem(_ => Reread(set)); };
@@ -86,6 +87,12 @@ namespace HD2Hotkeys
             SessionEnding += (o, e) => Bye();
             if (!tray || !set.Ready) Window(set).Show();
             pause.Checked = engine.Paused;
+            engine.QuickChanged += () => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                pause.Checked = engine.Paused;
+                Log.Write(engine.Paused ? "F10 暫停" : "F10 繼續");
+                Tell("絕地自動戰備快捷鍵", engine.Paused ? "快捷鍵已暫停，回到遊戲按 F10 繼續。" : "已恢復快捷鍵。");
+            }));
             Settings_ = set;
             int code = Run();
             r1.Unregister(null); r2.Unregister(null);
@@ -124,6 +131,7 @@ namespace HD2Hotkeys
             Log.Write("遊戲按鍵設定有更新");
             Dispatcher.BeginInvoke(new Action(() =>
             {
+                engine.QuickPause = set.QuickEnabled(c);
                 if (win != null) { win.ConfigChanged(c); return; }
                 if (set.FollowGame && c.Keys != null) { set.Keys = c.Keys; engine.Plan = set.ToPlan(); set.Save(); }
             }));

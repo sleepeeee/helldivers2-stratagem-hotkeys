@@ -3,7 +3,7 @@
 # 打包工具在 .tools/inno：Inno Setup 7.1.1 官方版，用 /PORTABLE=1 裝在專案內。
 set -e
 cd "$(dirname "$0")/.."
-dotnet build src/HD2Hotkeys.csproj -c Release -v q -nologo | grep -E "error|warn" | sort -u || true
+dotnet build src/HD2Hotkeys.csproj -c Release -v q -nologo
 ( cd installer && ../.tools/inno/ISCC.exe -Q setup.iss )
 cp docs/使用說明.html dist/
 ls -la dist

@@ -48,7 +48,7 @@ namespace HD2Hotkeys
     }
 
     [DataContract]
-    public sealed class Settings
+    public sealed partial class Settings
     {
         public static string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HD2Hotkeys");
         static string Path_ => Path.Combine(Dir, "設定.json");
@@ -62,16 +62,21 @@ namespace HD2Hotkeys
         [DataMember] public bool CloseToTray = true;
         [DataMember] public bool TrayTold;
         [DataMember] public double HudScale;
+        [DataMember] public Profile[] Profiles = Array.Empty<Profile>();
+        [DataMember] public string[] Favorites = Array.Empty<string>();
+        [DataMember] public bool QuickPause;
+        public bool QuickEnabled(GameConfig config) => Ready && QuickPause && config?.Used.ContainsKey(Key.F10) != true;
 
-        /// <summary>三種按鍵排法。0 數字鍵盤、1 F1~F9、2 上排的 6 到 ]（不用 Alt 組合，因為 Alt 在遊戲裡是飛撲）。順序是畫面上由左到右、由上到下。</summary>
+        /// <summary>0 數字鍵盤、1 F1~F9、2 上排的 6 到 ]、3 F16~F24。順序是畫面上由左到右、由上到下。</summary>
         public static Combo[] Layout(int n)
         {
+            if (n == 3) return Enumerable.Range(0x7F, 9).Select(v => new Combo(Key.Vk | v)).ToArray();
             if (n == 0) return new[] { 0x47, 0x48, 0x49, 0x4B, 0x4C, 0x4D, 0x4F, 0x50, 0x51 }.Select(k => new Combo(k)).ToArray();
             if (n == 1) return Enumerable.Range(0, 9).Select(i => new Combo(0x3B + i)).ToArray();
             return new[] { 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x1A, 0x1B }.Select(k => new Combo(k)).ToArray();
         }
 
-        static CellSave[] Fresh() => Layout(0).Select((c, i) => new CellSave
+        internal static CellSave[] Fresh() => Layout(0).Select((c, i) => new CellSave
         { On = c.Save(), Fixed = i == 6 ? Data.Reinforce : i == 7 ? Data.Resupply : i == 8 ? Data.Sos : null }).ToArray();
 
         [OnDeserializing] void Init(StreamingContext c)
@@ -79,6 +84,8 @@ namespace HD2Hotkeys
 
         void Repair()
         {
+            Favorites = (Favorites ?? Array.Empty<string>()).Where(n => Data.Find(n) != null).Distinct().ToArray();
+            Profiles = (Profiles ?? Array.Empty<Profile>()).Where(p => p != null).ToArray();
             var f = Fresh();
             if (Cells == null || Cells.Length != 9) Cells = f;
             for (int i = 0; i < 9; i++)
@@ -115,7 +122,7 @@ namespace HD2Hotkeys
         }
 
         static readonly object gate = new object();
-        public void Save()
+        public bool Save()
         {
             lock (gate) try
             {
@@ -126,8 +133,10 @@ namespace HD2Hotkeys
                     new DataContractJsonSerializer(typeof(Settings)).WriteObject(w, this);
                 if (File.Exists(Path_)) File.Replace(tmp, Path_, Path_ + ".bak"); // 寫到一半斷電，舊的也還在
                 else File.Move(tmp, Path_);
+                return true;
             }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Log.Write("設定存不起來：" + e.Message); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is SerializationException)
+            { Log.Write("設定存不起來：" + e.Message); return false; }
         }
 
         public Plan ToPlan() => new Plan { Menu = Keys.Menu, Hold = Keys.Hold, Dirs = Keys.Dirs.ToArray(), MenuDown = MenuDown, MenuWait = MenuWait, KeyDown = KeyDown, KeyGap = KeyGap };
@@ -196,6 +205,7 @@ namespace HD2Hotkeys
                 using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (var r = new StreamReader(f, Encoding.UTF8)) t = r.ReadToEnd();
                 var c = Parse(t);
+                if (c == null) { Log.Write("遊戲設定檔空白或格式不完整，保留上次的按鍵。"); return null; }
                 c.File = path;
                 c.Time = System.IO.File.GetLastWriteTimeUtc(path);
                 return c;
@@ -207,11 +217,12 @@ namespace HD2Hotkeys
 
         public static GameConfig Parse(string text)
         {
+            if (string.IsNullOrWhiteSpace(text)) return null;
             var c = new GameConfig();
             var all = new List<Entry>();
             string group = "", action = "";
             Entry cur = null;
-            int depth = 0;
+            var open = new Stack<char>();
             foreach (var raw in text.Split('\n'))
             {
                 var l = raw.Trim();
@@ -220,8 +231,8 @@ namespace HD2Hotkeys
                 if (kv.Success)
                 {
                     string k = kv.Groups[1].Value + kv.Groups[2].Value, v = kv.Groups[3].Value;
-                    if (depth == 0 && v.StartsWith("{", StringComparison.Ordinal)) group = k;
-                    else if (depth == 1 && v.StartsWith("[", StringComparison.Ordinal)) action = k;
+                    if (open.Count == 0 && v.StartsWith("{", StringComparison.Ordinal)) group = k;
+                    else if (open.Count == 1 && v.StartsWith("[", StringComparison.Ordinal)) action = k;
                     else if (cur != null)
                     {
                         string s = v.Trim('"', ' ');
@@ -233,16 +244,20 @@ namespace HD2Hotkeys
                     l = v;
                 }
                 if (l.StartsWith("\"", StringComparison.Ordinal)) continue;
+                int comment = l.IndexOf("//", StringComparison.Ordinal);
+                if (comment >= 0) l = l.Substring(0, comment);
                 foreach (char ch in l)
                 {
-                    if (ch == '{' || ch == '[') { depth++; if (ch == '{' && depth == 3) cur = new Entry { Action = group + "." + action }; }
+                    if (ch == '{' || ch == '[') { open.Push(ch); if (ch == '{' && open.Count == 3) cur = new Entry { Action = group + "." + action }; }
                     else if (ch == '}' || ch == ']')
                     {
-                        if (ch == '}' && depth == 3 && cur != null) { all.Add(cur); cur = null; }
-                        depth--;
+                        if (open.Count == 0 || open.Pop() != (ch == '}' ? '{' : '[')) return null;
+                        if (ch == '}' && open.Count == 2 && cur != null) { all.Add(cur); cur = null; }
                     }
                 }
             }
+            // 未寫出任何設定區塊、或遊戲還沒寫完的檔案，不能用預設鍵蓋掉上一份。
+            if (group.Length == 0 || open.Count != 0) return null;
             var mine = all.Where(e => (e.Device == "Keyboard" || e.Device == "Mouse") && e.Input != null).ToList();
             foreach (var e in mine) e.Code = Key.FromGame(e.Input, e.Layout);
             var touched = new HashSet<string>(mine.Select(e => e.Action));

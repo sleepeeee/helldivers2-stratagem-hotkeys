@@ -12,12 +12,14 @@ namespace HD2Hotkeys
     public static class Key
     {
         public const int Ext = 0x100, Vk = 0x1000, Mouse = 0x2000;
+        public const int F10 = 0x44;
         public const int Middle = Mouse | 3, X1 = Mouse | 4, X2 = Mouse | 5;
         public const int Esc = 0x01, LCtrl = 0x1D, RCtrl = 0x11D, LShift = 0x2A, RShift = 0x36, LAlt = 0x38, RAlt = 0x138, LWin = 0x15B, RWin = 0x15C;
         public const int Up = 0x148, Down = 0x150, Left = 0x14B, Right = 0x14D, W = 0x11, A = 0x1E, S = 0x1F, D = 0x20;
 
         static readonly Dictionary<int, string> names = new Dictionary<int, string>();
         static readonly Dictionary<string, int> game = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<int, int> padVk = new Dictionary<int, int> { [0x53] = 0x6E };
 
         static Key()
         {
@@ -27,7 +29,11 @@ namespace HD2Hotkeys
             Add(0x57, "F11", "f11"); Add(0x58, "F12", "f12");
             for (int i = 0; i < 12; i++) Add(Vk | (0x7C + i), "F" + (13 + i), "f" + (13 + i));
             int[] pad = { 0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49 };
-            for (int i = 0; i < 10; i++) Add(pad[i], "數字鍵盤 " + i, "numpad " + i, "num " + i, "keypad " + i);
+            for (int i = 0; i < 10; i++)
+            {
+                Add(pad[i], "數字鍵盤 " + i, "numpad " + i, "num " + i, "keypad " + i);
+                padVk[pad[i]] = 0x60 + i;
+            }
             Add(0x53, "數字鍵盤 .", "numpad .", "num .", "numpad decimal", "numpad period"); Add(0x37, "數字鍵盤 *", "numpad *", "num *", "numpad multiply");
             Add(0x4A, "數字鍵盤 -", "numpad -", "num -", "numpad minus", "numpad subtract"); Add(0x4E, "數字鍵盤 +", "numpad +", "num +", "numpad plus", "numpad add");
             Add(0x135, "數字鍵盤 /", "numpad /", "num /", "numpad divide"); Add(0x11C, "數字鍵盤 Enter", "numpad enter", "num enter");
@@ -49,6 +55,18 @@ namespace HD2Hotkeys
         static void Add(int code, string name, params string[] g) { names[code] = name; foreach (var s in g) game[s] = code; }
 
         public static string Name(int code) => names.TryGetValue(code, out var n) ? n : code == 0 ? "未設定" : "按鍵 " + code.ToString("X");
+
+        public static bool CanBind(Combo c)
+        {
+            int k = c.Key;
+            // 能由鍵碼還原成位置的鍵一律存位置，避免方案看似已綁定、實際上沒有對應按鍵。
+            bool key = k > 0 && k < 0x200 && (k & 255) != 0 ||
+                k > Vk + 6 && k < Vk + 255 && FromHook((uint)(k & 255), 0, false) == k ||
+                k == Middle || k == X1 || k == X2;
+            return key && k != (Ext | RShift) && k != LWin && k != RWin && k != Esc && c.Mods >= 0 && c.Mods <= 7 &&
+                (ModOf(k) == 0 || c.Mods == 0) &&
+                ((c.Mods & 2) == 0 || (k != 0x39 && k != 0x0F && k != 0x3E));
+        }
 
         /// <summary>遊戲設定檔裡的鍵名換成按鍵。layout 是檔案裡的 fixed_layout_id（掃描碼，不分延伸鍵）。認不得回傳 0。</summary>
         public static int FromGame(string input, int layout)
@@ -77,12 +95,18 @@ namespace HD2Hotkeys
         /// <summary>這顆鍵是哪個輔助鍵（1 Ctrl、2 Alt、4 Shift），不是就回傳 0。</summary>
         public static int ModOf(int c) => c == LCtrl || c == RCtrl ? 1 : c == LAlt || c == RAlt ? 2 : c == LShift || c == RShift ? 4 : 0;
 
-        /// <summary>問 Windows 這顆鍵現在是不是按著。</summary>
-        public static bool IsDown(int c)
+        static int Virtual(int c) => c == Middle ? 4 : c == X1 ? 5 : c == X2 ? 6 : c == (Mouse | 1) ? 1 : c == (Mouse | 2) ? 2
+            : (c & Vk) != 0 ? c & 0xFF : (int)Native.MapVirtualKey((uint)((c & Ext) != 0 ? 0xE000 | (c & 0xFF) : c), 3);
+        static bool DownVk(int vk) => vk > 0 && (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
+        public static bool IsDown(int c) => DownVk(Virtual(c));
+
+        // 數字鍵盤在 NumLock 開、關時有兩種鍵碼。保留實際按住的那個，放開 End 時也不會留下假的數字 1。
+        internal static void RememberDown(int code, HashSet<int> down)
         {
-            int vk = c == Middle ? 4 : c == X1 ? 5 : c == X2 ? 6 : c == (Mouse | 1) ? 1 : c == (Mouse | 2) ? 2
-                : (c & Vk) != 0 ? c & 0xFF : (int)Native.MapVirtualKey((uint)((c & Ext) != 0 ? 0xE000 | (c & 0xFF) : c), 3);
-            return vk != 0 && (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
+            if ((code & Mouse) != 0) return;
+            int vk = Virtual(code);
+            if (DownVk(vk)) down.Add(vk);
+            if (padVk.TryGetValue(code, out int number) && DownVk(number)) down.Add(number);
         }
     }
 

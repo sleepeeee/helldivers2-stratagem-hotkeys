@@ -1,0 +1,197 @@
+using System;
+using System.Collections.Generic;
+
+namespace HD2Hotkeys
+{
+    public enum CooldownPhase { Unknown, Ready, Cooling, Inbound, Busy, Unavailable, Expected }
+
+    public struct CooldownReading
+    {
+        public int Icon, Seconds;
+        public CooldownPhase Phase;
+        public double Fraction;       // 剩餘深色遮罩比例。與秒數一樣，-1 代表未知。
+        public bool Manual;
+        public int NextUpdateMs;      // 距下次換秒或狀態過期的時間，0 表示等下一次觀測即可。
+
+        public CooldownReading(int icon, CooldownPhase phase, int seconds = -1, double fraction = -1, bool manual = false)
+        {
+            Icon = icon;
+            Phase = phase;
+            Seconds = seconds;
+            Fraction = fraction;
+            Manual = manual;
+            NextUpdateMs = 0;
+        }
+    }
+
+    /// <summary>每場各戰備的倒數。以戰備編號為鍵，所有時間來自同一支單調時鐘，單位為毫秒。</summary>
+    public sealed class CooldownBook
+    {
+        const int PairMs = 1200, FreshMs = 8000;
+        readonly object gate = new object();
+        readonly Dictionary<int, Entry> entries = new Dictionary<int, Entry>();
+        Dictionary<int, CooldownReading> previous = new Dictionary<int, CooldownReading>();
+        long previousAt = -1, editedAt = -1, latest;
+
+        struct Entry
+        {
+            public CooldownReading Value;
+            public long At, Remaining;   // 存下當時剩餘的毫秒，不累加每次更新的誤差。
+
+            public CooldownReading Read(long now)
+            {
+                var result = Value;
+                long elapsed = now - At;
+                if (Remaining >= 0)
+                {
+                    long left = Remaining - elapsed;
+                    if (left <= 0) return Expired();
+                    result.Seconds = (int)((left + 999) / 1000);
+                    result.Fraction *= (double)left / Remaining;
+                    result.NextUpdateMs = (int)((left - 1) % 1000 + 1);
+                }
+                else
+                {
+                    if (elapsed >= FreshMs) return Expired();
+                    result.NextUpdateMs = FreshMs - (int)elapsed;
+                }
+                return result;
+            }
+
+            CooldownReading Expired()
+            {
+                // 抵達完成或一段時間沒看見禁用訊號，都不足以推論戰備可用。
+                if (Value.Phase == CooldownPhase.Ready || Value.Phase == CooldownPhase.Cooling && Remaining >= 0)
+                    return new CooldownReading(Value.Icon, CooldownPhase.Expected, 0, 0, Value.Manual);
+                return new CooldownReading(Value.Icon, CooldownPhase.Unknown);
+            }
+        }
+
+        static bool Timed(CooldownPhase phase) => phase == CooldownPhase.Cooling || phase == CooldownPhase.Inbound;
+
+        static bool Valid(CooldownReading row)
+        {
+            if (row.Manual || row.Seconds < -1 || row.Seconds > 5999 ||
+                !(row.Fraction == -1 || row.Fraction >= 0 && row.Fraction <= 1)) return false;
+            if (Timed(row.Phase)) return true;
+            return row.Seconds <= 0 && (row.Phase == CooldownPhase.Ready && row.Fraction <= 0 ||
+                row.Phase == CooldownPhase.Busy || row.Phase == CooldownPhase.Unavailable);
+        }
+
+        // 畫面顯示的是整秒。兩次相隔不到一秒時，可能顯示同一秒，也可能剛好跨一秒。
+        static bool Consistent(CooldownReading a, CooldownReading b, long gap)
+        {
+            if (a.Phase == CooldownPhase.Unknown || a.Phase != b.Phase) return false;
+            if (!Timed(b.Phase)) return true;
+            if (a.Seconds < 0 || b.Seconds < 0) return a.Seconds == b.Seconds;
+            int drop = a.Seconds - b.Seconds;
+            return drop >= 0 && drop <= (gap + 999) / 1000;
+        }
+
+        /// <summary>一次傳入同一張畫面的所有戰備。只有確認後需更新顯示才回傳 true。</summary>
+        public bool Observe(IEnumerable<CooldownReading> readings, long nowMs)
+        {
+            var frame = new Dictionary<int, CooldownReading>();
+            if (readings != null)
+                foreach (var row in readings)
+                {
+                    if (row.Icon < 0) continue;
+                    // 同一個編號出現兩次，無法確定是哪一列在計時。
+                    frame[row.Icon] = Valid(row) && !frame.ContainsKey(row.Icon)
+                        ? row : new CooldownReading(row.Icon, CooldownPhase.Unknown);
+                }
+            lock (gate)
+            {
+                if (nowMs <= previousAt || nowMs < editedAt) return false;
+                bool changed = false;
+                if (previousAt >= 0 && nowMs - previousAt <= PairMs)
+                    foreach (var row in frame.Values)
+                        if (previous.TryGetValue(row.Icon, out var prior) && Consistent(prior, row, nowMs - previousAt))
+                            changed |= Confirm(prior, row, nowMs);
+                previous = frame;
+                previousAt = nowMs;
+                latest = Math.Max(latest, nowMs);
+                return changed;
+            }
+        }
+
+        bool Confirm(CooldownReading prior, CooldownReading row, long now)
+        {
+            bool known = entries.TryGetValue(row.Icon, out var old);
+            var before = known ? old.Read(now) : new CooldownReading(row.Icon, CooldownPhase.Unknown);
+            long remaining = -1;
+            if (Timed(row.Phase) && row.Seconds >= 0)
+            {
+                // 兩次觀測都限制了最晚的結束時間，取較早者，避免等確認時多加半秒。
+                long first = prior.Seconds * 1000L;
+                remaining = Math.Max(0, Math.Min(first - (now - previousAt), row.Seconds * 1000L));
+                if (row.Fraction < 0)
+                    row.Fraction = first == 0 ? 0 : (prior.Fraction < 0 ? 1 : prior.Fraction) * remaining / first;
+                if (known && old.Value.Phase == row.Phase && old.Remaining >= 0 && !old.Value.Manual)
+                {
+                    // 已有倒數時，卡住的畫面和固定誤讀的數字不能重啟計時。大幅校正要看到數字真的遞減。
+                    long left = old.Remaining - (now - old.At);
+                    if (row.Seconds == prior.Seconds || left > 0 && row.Seconds == old.Value.Seconds) return false;
+                    if (left > 0 && Math.Abs(left - remaining) <= 1000)
+                    {
+                        remaining = Math.Min(remaining, left);
+                        row.Fraction = Math.Min(row.Fraction, before.Fraction * remaining / left);
+                    }
+                }
+            }
+            else
+            {
+                // 只知道仍在等待時，保留同一段已經辨識出的倒數。
+                if (Timed(before.Phase) && before.Seconds > 0 &&
+                    (row.Phase == before.Phase || row.Phase == CooldownPhase.Busy)) return false;
+                if (row.Phase == CooldownPhase.Ready) { row.Seconds = 0; row.Fraction = 0; }
+                else row.Seconds = -1;
+            }
+            var entry = new Entry { Value = row, At = now, Remaining = remaining };
+            entries[row.Icon] = entry;
+            var after = entry.Read(now);
+            // 相同狀態仍然續期，介面下次醒來會讀到延長的期限，不必每張圖重畫。
+            return before.Phase != after.Phase || before.Seconds != after.Seconds || before.Manual != after.Manual ||
+                before.Fraction != after.Fraction || remaining > 0 && before.NextUpdateMs != after.NextUpdateMs;
+        }
+
+        public CooldownReading Read(int icon, long nowMs)
+        {
+            lock (gate)
+            {
+                latest = Math.Max(latest, nowMs);
+                return entries.TryGetValue(icon, out var entry) ? entry.Read(latest)
+                    : new CooldownReading(icon, CooldownPhase.Unknown);
+            }
+        }
+
+        public void SetManual(int icon, int seconds, long nowMs)
+        {
+            lock (gate)
+            {
+                if (icon < 0 || nowMs < 0 || nowMs < previousAt || nowMs < editedAt) return;
+                previous.Remove(icon);
+                editedAt = nowMs;
+                latest = Math.Max(latest, nowMs);
+                if (seconds < 0) { entries.Remove(icon); return; }
+                bool ready = seconds == 0;
+                entries[icon] = new Entry
+                {
+                    Value = new CooldownReading(icon, ready ? CooldownPhase.Ready : CooldownPhase.Cooling, seconds, ready ? 0 : 1, true),
+                    At = nowMs, Remaining = ready ? -1 : seconds * 1000L
+                };
+            }
+        }
+
+        public void Reset()
+        {
+            lock (gate)
+            {
+                entries.Clear();
+                previous.Clear();
+                previousAt = editedAt = -1;
+                latest = 0;
+            }
+        }
+    }
+}

@@ -35,7 +35,7 @@ namespace HD2Hotkeys
             + "｜任務：" + string.Join("、", Mission.Select(i => Data.All[i].Name).Concat(Unsure.Select(u => "？" + u)));
     }
 
-    public sealed class Recog
+    public sealed partial class Recog
     {
         public const double RefH = 1440;
         const double Band = 0.12;                       // 同類圖示的外框都一樣，所以認圖只看框內
@@ -82,7 +82,7 @@ namespace HD2Hotkeys
             }
         }
 
-        public void Forget() { tpl.Clear(); last.Clear(); seen = null; }
+        public void Forget() { tpl.Clear(); last.Clear(); lastStatus.Clear(); seen = null; offsetX = offsetY = 0; }
 
         // ---------- 認一格 ----------
         /// <summary>粗選：全部圖示縮一半比一次，回傳最像的 4 個 {第幾個, 大約 x, 大約 y}。</summary>
@@ -209,11 +209,13 @@ namespace HD2Hotkeys
         }
 
         // ---------- 任務中的選單 ----------
+        double offsetX, offsetY;
         public Box MenuBox(int h, bool full)
         {
             double f = h / RefH, s = HudScale;
-            if (full) return new Box(0, 0, ((RowX + RowSize + 20) * s + 14) * f, h);
-            return s > 0 ? new Box(Math.Max(0, RowX * s - 16) * f, Math.Max(0, RowY * s - 16) * f, ((RowX + RowSize) * s + 18) * f, ((RowY + RowSize) * s + 18) * f)
+            double x = RowX*s+offsetX, y = RowY*s+offsetY;
+            if (full) return new Box(0, 0, (x+(RowSize+20)*s+14)*f, h);
+            return s > 0 ? new Box(Math.Max(0, x - 16) * f, Math.Max(0, y - 16) * f, (x + RowSize*s + 18) * f, (y + RowSize*s + 18) * f)
                          : new Box(0, 0, 290 * f, 360 * f);
         }
 
@@ -221,7 +223,7 @@ namespace HD2Hotkeys
         {
             // coarse：a 已經縮一半，拿來粗找
             int size = R(RowSize * s * f), m = R(28 * f), cut = R(size * 0.55); // 右下角會被次數蓋住，只看上半部
-            int x0 = Math.Max(0, R((RowX * s - 14) * f) - ox), y0 = Math.Max(0, R((RowY * s - 14) * f) - oy);
+            int x0 = Math.Max(0, R((RowX*s + offsetX - 14)*f) - ox), y0 = Math.Max(0, R((RowY*s + offsetY - 14)*f) - oy);
             var t = Tpl(anchor, size, 0, 0).Crop(0, 0, size, cut);
             if (coarse) return a.Best(t.Half().Normal(), x0 / 2, y0 / 2, (x0 + m) / 2, (y0 + m) / 2, out bx, out by);
             return a.Best(t.Normal(), x0, y0, x0 + m, y0 + m, out bx, out by);
@@ -234,6 +236,7 @@ namespace HD2Hotkeys
             x = y = 0;
             if (HudScale > 0 && AnchorAt(a, HudScale, f, ox, oy, out x, out y) >= AnchorMin) return true;
             if (!scan) return false;
+            offsetX = offsetY = 0;
             var half = a.Half();
             var tries = new List<Tuple<float, double>>(); // 先用一半大小粗找，再細比最像的幾個
             for (int i = 0; i <= 60; i++)
@@ -247,6 +250,23 @@ namespace HD2Hotkeys
             {
                 float v = AnchorAt(a, t.Item2, f, ox, oy, out int px, out int py);
                 if (v > best) { best = v; scale = t.Item2; x = px; y = py; }
+            }
+            if (best < AnchorMin && ox == 0 && oy == 0)
+            {
+                // 畫面安全區較窄時，增援會貼近左緣。先在縮圖找位置，再用原圖核對。
+                var small = half.Half();
+                for (int i = 0; i <= 60; i++)
+                {
+                    double s = 0.5 + i*0.025;
+                    int side = R(RowSize*s*f);
+                    var part = Tpl(anchor,side,0,0).Crop(0,0,side,R(side*0.55));
+                    float similarity = small.Best(part.Half().Half().Normal(), 1, R(30*s*f/4),
+                        R(110*s*f/4), R(150*s*f/4), out int cx, out int cy);
+                    if (similarity < 0.55f) continue;
+                    float v = a.Best(part.Normal(), 4*cx-4, 4*cy-4, 4*cx+4, 4*cy+4, out int px, out int py);
+                    if (v > best) { best=v; scale=s; x=px; y=py; }
+                }
+                if (best >= AnchorMin) { offsetX=x/f-RowX*scale; offsetY=y/f-RowY*scale; }
             }
             if (best < AnchorMin) return false;
             HudScale = scale;

@@ -1,33 +1,51 @@
 <!DOCTYPE html>
-<html lang="zh-Hant"><head><meta charset="utf-8"><title>絕地自動戰備快捷鍵　使用說明</title>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>絕地自動戰備快捷鍵　使用說明</title>
 <style>
 body{font:16px/1.75 "Microsoft JhengHei UI",sans-serif;max-width:800px;margin:28px auto;padding:0 20px;color:#1c2022;background:#fff}
 h1{font-size:27px;margin:0 0 4px}h2{font-size:18px;margin:22px 0 4px;border-left:6px solid #e5c800;padding-left:10px}
 ol,ul{margin:4px 0;padding-left:26px}table{border-collapse:collapse;margin:8px 0}td{border:1px solid #bbb;padding:6px 14px;text-align:center}
 .w{background:#fff6cf;border:1px solid #e5c800;border-radius:8px;padding:10px 16px;margin:12px 0}
-@media print{body{font-size:12px;line-height:1.5;margin:0 auto}h2{margin-top:10px}}
+@media print{@page{size:A4;margin:12mm}body{font-size:11px;line-height:1.4;margin:0 auto;padding:0}h1{font-size:20px}h2{font-size:14px;margin:7px 0 2px}p,ol,ul,table{margin:3px 0}.w{margin:5px 0;padding:4px 8px}td{padding:3px 9px}}
 </style></head><body>
 <h1>絕地自動戰備快捷鍵</h1>
-<p>HELLDIVERS 2 用。按一顆鍵，就叫出一個戰備。每場選好戰備後，按鍵會自動換好。</p>
-<div class="w"><b>先知道這件事：</b>遊戲官方沒有說這類工具能不能用。遊戲有防作弊。帳號會不會有事，沒有人能保證，風險要自己承擔。</div>
+<p>HELLDIVERS 2 用。選好戰備會自動配鍵。按一下輸入指令，<b>戰備球由你瞄準、親手丟出。</b></p>
+<div class="w"><b>使用前請注意</b>　這是玩家做的非官方工具。遊戲有防作弊，無法保證帳號安全，請自行衡量風險。</div>
 
 <h2>安裝</h2>
 <ol><li>點兩下「HD2Hotkeys_Setup.exe」。</li>
-<li>出現藍色視窗「Windows 已保護您的電腦」、寫「不明的發行者」時：這是因為我沒有花錢買簽章。確定檔案是從作者的 GitHub 下載頁拿的，再按「其他資訊」→「仍要執行」。來路不明就不要按。</li>
+<li>安裝檔未簽章。若顯示「不明的發行者」，先核對檔案來源與作者提供的雜湊值。無法核對時請取消。</li>
 <li>一直按「下一步」。不用管理員，也不用另外裝東西。</li>
 <li>第一次打開會帶你設定，約 1 分鐘。</li></ol>
 
 <h2>怎麼玩</h2>
-<ol><li>先打開這個程式，再進遊戲。按 X 會縮到右下角，它還在工作。</li><li>像平常一樣選 4 個戰備，格子會自動換好。</li><li>任務中按下面的鍵，就會叫出戰備。</li></ol>
+<ol><li>先開程式，再進遊戲。按 X 預設縮到右下角，仍會運作。</li><li>選 4 個戰備，核對格子。任務中按對應的鍵，等指令輸入完成再投擲。</li></ol>
 <table><tr><td>7<br>你選的第 1 個</td><td>8<br>你選的第 2 個</td><td>9<br>任務給的第 1 個</td></tr>
 <tr><td>4<br>你選的第 3 個</td><td>5<br>你選的第 4 個</td><td>6<br>任務給的第 2 個</td></tr>
 <tr><td>1<br>增援</td><td>2<br>重新補給</td><td>3<br>SOS 信標</td></tr></table>
 <p>這是鍵盤最右邊的數字鍵盤。NumLock 有沒有亮都可以。看不準的戰備會留空，點那一格自己選。</p>
 
+<h2>看九格就知道還要等多久</h2>
+<p>讓遊戲留在前景，程式首頁放在旁邊或另一個螢幕。正常選好這場的戰備就會自動換格。丟出戰備球後，程式會讀遊戲左上角看得清楚的倒數，收起選單也會追蹤。單純按鍵、拿球或取消不會啟動冷卻。</p>
+<ul>
+<li><b>啟動中、抵達中</b>　黑色遮罩逐漸填滿。抵達倒數結束，仍要等遊戲顯示冷卻或可用。</li>
+<li><b>冷卻中</b>　例如 1:30 表示還有 1 分 30 秒。黑色遮罩會隨時間退去。計時跟著戰備移動，換場會重置。</li>
+<li><b>已就緒</b>　綠字表示最近在遊戲畫面確認可用，或由你手動標記。只靠倒數歸零，或超過 8 秒未再看到就緒訊號，會顯示「預計就緒」。</li>
+<li><b>待確認、不可用</b>　看不準時，回遊戲打開戰備選單一兩秒讓程式重看。「不可用」表示曾讀到遊戲的禁用提示。畫面縮放、文字語言、遮擋、共用圖示、飛鷹補充或任務效果都可能影響判讀，請以遊戲為準。</li>
+<li><b>校正時間</b>　右鍵點格子，或在格子按 Shift+F10，輸入 1:30 或 90 後按 Enter。也能標記已就緒或清除。只調整本場顯示，不影響按鍵。遊戲畫面再次確認後會自動校正。</li>
+</ul>
+
+<h2>查指令、練習、換整套</h2>
+<ul>
+<li><b>戰備庫與練習</b>　輸入「增援」、↑↓→←↑ 或 UDRLU 都能找。可收藏、篩選目前九格，或隨機出題。按「開始練習」用方向鍵或 WASD 作答，勾「背誦」隱藏答案。Esc 或切換視窗會停止，練習不送鍵到遊戲。</li>
+<li><b>九格方案</b>　輸入名稱並另存，之後選方案預覽再套用。方案只存按鍵和固定戰備。自動格仍會認圖，本場臨時指定不會寫進方案。換錯可在首頁「復原上一步」，新場次會清掉復原點。</li>
+<li><b>貼上四個戰備</b>　複製含「戰備 1」到「戰備 4」的清單，每行例如「戰備 1　飛鷹機槍掃射 ↑ → →」。在「九格方案」貼上並確認，選「只換這場」或「固定四格」。只換自選四格，保留原按鍵。要恢復自動辨識可選「恢復預設戰備」，底排也會回到預設。</li>
+<li><b>紀錄與檢查</b>　可重讀遊戲設定、查看按鍵衝突和最近 30 次送鍵。「送完」只代表指令輸入完成。複製檢查摘要不會附上帳號、路徑或逐筆紀錄。</li>
+</ul>
+
 <h2>換成別的鍵</h2>
 <ul><li>點一格，再按你想用的鍵，就設好了。可以加 Ctrl、Alt、Shift，也可以用滑鼠中鍵和兩顆側鍵。</li>
 <li>滑鼠鍵沒辦法完全擋住，遊戲可能也會收到那一下。Ctrl、Alt、Shift 本身也是。想避開，就照下一行改成 F13 到 F24。</li>
-<li>沒有數字鍵盤：第一次設定時選「F 鍵」或「數字列」。之後在「設定」裡也能換。</li>
+<li>沒有數字鍵盤可選「F 鍵」或「數字列」。外接裝置也可以到設定一次換成 F16 到 F24。</li>
 <li><b>外接小鍵盤、滑鼠的特殊鍵：</b>先打開那個裝置自己的軟體（例如 G HUB、Synapse），把那顆鍵設成一般按鍵。建議用 F13 到 F24，因為遊戲和打字都用不到。再回來點一格，按那顆鍵。</li>
 <li>兩個裝置送出同一顆鍵時，程式會當成同一顆。例如鍵盤的 7 和小鍵盤的 7。</li></ul>
 
@@ -39,7 +57,7 @@ ol,ul{margin:4px 0;padding-left:26px}table{border-collapse:collapse;margin:8px 0
 <li>叫錯或叫不出來：到「設定」把「按鍵速度」的數字調大。</li>
 <li>不要用「以系統管理員身分執行」開遊戲，不然程式收不到按鍵。</li>
 <li>選單已經開著時，不要按快捷鍵。「按一下打開」的人會先把選單關掉。</li>
-<li>在遊戲裡打字聊天前，先按「暫停」，或不要按那 9 顆鍵。</li></ul>
+<li>遊戲中聊天前請先暫停。也可到「設定」啟用 F10，在遊戲中按一次暫停、再按一次繼續。撞鍵時這功能會停用。從視窗或右下角手動暫停後，請從同一處恢復。</li></ul>
 
 <h2>移除</h2>
 <p>Windows「設定」→「應用程式」→「已安裝的應用程式」→ 找「絕地自動戰備快捷鍵」→「解除安裝」。它會問要不要一起刪掉你的設定。</p>

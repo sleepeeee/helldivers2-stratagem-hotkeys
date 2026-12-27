@@ -41,6 +41,13 @@ namespace HD2Hotkeys
                 int n = i;
                 cells[i] = new CellView(this);
                 cells[i].Click += (o, a) => { if (edit == n) StopEdit(); else StartEdit(n); };
+                cells[i].PreviewMouseRightButtonUp += (o, a) => a.Handled = OpenCooldown(n);
+                cells[i].PreviewKeyDown += (o, a) =>
+                {
+                    var pressed = a.Key == System.Windows.Input.Key.System ? a.SystemKey : a.Key;
+                    if (pressed == System.Windows.Input.Key.Apps || (pressed == System.Windows.Input.Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
+                        a.Handled = OpenCooldown(n);
+                };
                 Pad.Children.Add(cells[i]);
                 TryPad.Children.Add(tries[i] = new Border { Background = Res("Card"), CornerRadius = new CornerRadius(8), Margin = new Thickness(4), Padding = new Thickness(6, 9, 6, 9), Child = new TextBlock { FontSize = 13, TextAlignment = TextAlignment.Center } });
             }
@@ -59,13 +66,25 @@ namespace HD2Hotkeys
             AboutText.Text = $"絕地自動戰備快捷鍵 {typeof(MainWindow).Assembly.GetName().Version.ToString(3)}\n玩家做的非官方工具，免費。官方沒有說能不能用，帳號風險自負。\n程式只看螢幕和送按鍵，不連網路。";
             SponsorBtn.Visibility = Sponsor.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             brain.Changed += Refresh;
+            engine.Played += (bnd, ok, ms) => Refresh();
+            engine.QuickChanged += Refresh;
+            engine.QuickPause = set.QuickEnabled(c);
             engine.Captured += k => Dispatcher.BeginInvoke(new Action(() => GotKey(k)));
             Deactivated += (o, a) => { keysWiz.Cancel(); keysSet.Cancel(); if (onKey != null) { Listen(null); Draw(); } }; // 切走就停，不攔別的視窗的按鍵
             // 設定「Alt + 某鍵」時，程式攔下了某鍵，Windows 會以為只按了 Alt 而打開系統選單，下一鍵就沒反應。所以不理單獨的 Alt
             SourceInitialized += (o, a) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook((IntPtr h, int m, IntPtr wp, IntPtr lp, ref bool done) => { if (m == 0x112 && ((long)wp & 0xFFF0) == 0xF100 && lp == IntPtr.Zero) done = true; return IntPtr.Zero; });
             Activated += (o, a) => { if (step == 3 && Wizard.IsVisible) ListenTry(); };
             IsVisibleChanged += (o, a) => { if (IsVisible) Draw(); };
-            PreviewKeyDown += (o, a) => { if (a.Key == System.Windows.Input.Key.Escape && edit >= 0) { StopEdit(); a.Handled = true; } };
+            WatchCooldowns();
+            PreviewKeyDown += (o, a) =>
+            {
+                if (a.Key != System.Windows.Input.Key.Escape) return;
+                if (cooldownIndex >= 0) OnCancelCooldown(null, null);
+                else if (edit >= 0) StopEdit();
+                else if (ProfilePage.IsVisible || ReportPage.IsVisible) OnHome(null, null);
+                else return;
+                a.Handled = true;
+            };
             Draw();
             if (!set.Ready) ShowWizard(1);
         }
@@ -87,18 +106,21 @@ namespace HD2Hotkeys
             SubText.Text = p ? "現在按快捷鍵不會有反應" : brain.Sub;
             Dot.Fill = p ? Res("Warn") : engine.InGame || brain.Status == "可以用了" || brain.Status == "放好了" ? Res("Good") : Res("Dim");
             PauseBtn.Content = p ? "繼續" : "暫停";
-            for (int i = 0; i < 9; i++) cells[i].Show(brain.Cells[i], i, edit == i, edit == i && onKey != null);
+            if (cooldownIndex >= 0 && (brain.MatchVersion != cooldownMatch || brain.Cells[cooldownIndex].Now != cooldownTarget)) EndCooldown();
+            for (int i = 0; i < 9; i++) cells[i].Show(brain.Cells[i], i, edit == i || cooldownIndex == i, edit == i && onKey != null);
+            if (Home.Visibility == Visibility.Visible && WindowState != WindowState.Minimized) DrawCooldowns();
             var left = brain.Left;
             LeftBox.Visibility = left.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             DrawClash();
             LeftText.Text = string.Join("\n", left.Select(l => "・" + l));
+            DrawFieldInfo();
         }
 
         // ---------- 等使用者按一顆鍵 ----------
         public void Listen(Action<Combo> f)
         {
             onKey = f;
-            engine.Capture(f != null);
+            engine.Capture(f == null ? IntPtr.Zero : new WindowInteropHelper(this).Handle);
             if (edit >= 0) DrawEdit();
         }
 
@@ -115,6 +137,7 @@ namespace HD2Hotkeys
         {
             if ((c.Mods & 2) != 0 && c.Key == 0x39) return "Alt + 空白鍵是 Windows 自己要用的，請換一組。";
             if (c.Key == Key.LWin || c.Key == Key.RWin) return "Windows 鍵是電腦自己要用的，請換一顆。";
+            if (!Key.CanBind(c)) return "這組鍵無法用來設定戰備，請換一組。";
             if (c.Mods == 0 && set.ToPlan().Uses(c.Key)) return $"「{c}」是遊戲裡叫戰備要按的鍵，用了會打架，請換一顆。";
             return null;
         }
@@ -137,6 +160,7 @@ namespace HD2Hotkeys
             var r = Clashes();
             ClashBox.Visibility = WizClash.Visibility = SetClash.Visibility = r.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ClashText.Text = WizClash.Text = SetClash.Text = string.Join("\n", r.Select(x => "・" + x));
+            DrawQuick();
         }
 
         /// <summary>撞到遊戲按鍵時的提醒；沒撞到就是 null。</summary>
@@ -156,7 +180,10 @@ namespace HD2Hotkeys
         // ---------- 改一格 ----------
         void StartEdit(int i)
         {
+            EndCooldown();
             edit = i;
+            Notice(null);
+            PickQuery.Clear();
             var s = brain.Cells[i];
             if (s.Now != null) cat = s.Now.Cat;
             foreach (RadioButton r in CatBar.Children) r.IsChecked = (string)r.Tag == cat;
@@ -186,6 +213,7 @@ namespace HD2Hotkeys
 
         void StopEdit()
         {
+            EndCooldown();
             edit = -1;
             Listen(null);
             Edit.Visibility = Visibility.Collapsed;
@@ -218,12 +246,20 @@ namespace HD2Hotkeys
             Draw();
         }
 
+        void OnSearchFocus(object o, KeyboardFocusChangedEventArgs e) => Listen(null);
+        void OnPickQuery(object o, TextChangedEventArgs e) { if (edit >= 0) ShowPicks(); }
+        void OnClearSearch(object o, RoutedEventArgs e) { Listen(null); PickQuery.Clear(); PickQuery.Focus(); }
+
         void ShowPicks()
         {
             if (edit < 0) return;
             Picks.Children.Clear();
             var now = brain.Cells[edit].Now;
-            foreach (var s in Data.All.Where(x => x.Cat == cat))
+            bool search = !string.IsNullOrWhiteSpace(PickQuery.Text);
+            PickHint.Visibility = PickQuery.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            CatBar.Visibility = search ? Visibility.Collapsed : Visibility.Visible;
+            var options = search ? LibraryPanel.Search(PickQuery.Text) : Data.All.Where(x => x.Cat == cat);
+            foreach (var s in options.OrderByDescending(x => set.Favorites.Contains(x.Name)))
             {
                 var g = new StackPanel { Width = 70 };
                 g.Children.Add(new Image { Source = Data.Thumb(s), Width = 46, Height = 46 });
@@ -239,6 +275,7 @@ namespace HD2Hotkeys
                 };
                 Picks.Children.Add(b);
             }
+            if (Picks.Children.Count == 0) Picks.Children.Add(new TextBlock { Text = "找不到戰備，請縮短關鍵字或清除搜尋。", Foreground = Res("Dim") });
             PickScroll.ScrollToTop();
         }
 
@@ -252,6 +289,7 @@ namespace HD2Hotkeys
             Home.Visibility = Visibility.Collapsed;
             SetPage.Visibility = Visibility.Visible;
             TrayBox.IsChecked = set.CloseToTray;
+            QuickBox.IsChecked = set.QuickPause;
             BootBox.IsChecked = Boot.On;
             LayoutText.Text = "";
             DrawClash();
@@ -302,6 +340,7 @@ namespace HD2Hotkeys
         public void ConfigChanged(GameConfig c)
         {
             Config = c;
+            engine.QuickPause = set.QuickEnabled(c);
             if (set.FollowGame && c?.Keys != null) { set.Keys = c.Keys; SaveKeys(); }
             keysWiz.Show(set, c); keysSet.Show(set, c);
         }
@@ -356,7 +395,7 @@ namespace HD2Hotkeys
             int i = Array.FindIndex(brain.Cells, x => x.On.Equals(c));
             DrawTry(i);
             TryText.Text = i >= 0 ? $"按對了：{c}" : $"你按的是「{c}」，不在這 9 顆裡。沒有這些鍵的話，換一種排法。";
-            engine.Capture(true);
+            engine.Capture(new WindowInteropHelper(this).Handle);
         });
 
         void DrawTry(int on)
@@ -379,6 +418,7 @@ namespace HD2Hotkeys
             if (step < 4) { ShowWizard(step + 1); return; }
             if (Boot.On != (BootWiz.IsChecked == true)) Boot.On = BootWiz.IsChecked == true;
             set.Ready = true;
+            engine.QuickPause = set.QuickEnabled(Config);
             set.Save();
             step = 0;
             Wizard.Visibility = Visibility.Collapsed;
@@ -392,6 +432,7 @@ namespace HD2Hotkeys
         public event Action<bool> Hidden_; // true：第一次縮下去，要跟使用者說在哪裡
         protected override void OnClosing(CancelEventArgs e)
         {
+            if (LibraryHost.Visibility == Visibility.Visible) OnHome(null, null);
             Listen(null);
             if (!Quit && set.Ready && set.CloseToTray)
             {
@@ -415,11 +456,11 @@ namespace HD2Hotkeys
     }
 
     /// <summary>一格：按鍵、圖示、名字。</summary>
-    sealed class CellView : Button
+    sealed partial class CellView : Button
     {
         readonly MainWindow win;
-        readonly TextBlock key = new TextBlock { FontWeight = FontWeights.Bold, FontSize = 13, Foreground = Brushes.Black }, tag = new TextBlock { FontSize = 12 }, name = new TextBlock
-        { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 42, FontSize = 15 };
+        readonly TextBlock key = new TextBlock { FontWeight = FontWeights.Bold, FontSize = 13, Foreground = Brushes.Black, TextTrimming = TextTrimming.CharacterEllipsis }, tag = new TextBlock { FontSize = 12 }, name = new TextBlock
+        { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 40, FontSize = 14 };
         readonly Border chip;
         readonly Image img = new Image { Width = 62, Height = 62 };
         readonly TextBlock none = new TextBlock { FontSize = 34, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -428,28 +469,30 @@ namespace HD2Hotkeys
         {
             win = w;
             Style = (Style)w.FindResource(typeof(Button));
-            Margin = new Thickness(6);
-            Padding = new Thickness(10);
+            Margin = new Thickness(4);
+            Padding = new Thickness(7);
             HorizontalContentAlignment = HorizontalAlignment.Stretch;
             VerticalContentAlignment = VerticalAlignment.Stretch;
-            chip = new Border { CornerRadius = new CornerRadius(5), Padding = new Thickness(8, 3, 8, 3), HorizontalAlignment = HorizontalAlignment.Left, Child = key };
+            chip = new Border { CornerRadius = new CornerRadius(5), Padding = new Thickness(5, 3, 5, 3), HorizontalAlignment = HorizontalAlignment.Left, Child = key };
             var top = new DockPanel();
             DockPanel.SetDock(tag, Dock.Right);
             tag.VerticalAlignment = VerticalAlignment.Center;
             top.Children.Add(tag);
             top.Children.Add(chip);
             var g = new Grid();
-            foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), new GridLength(42) }) g.RowDefinitions.Add(new RowDefinition { Height = h });
-            Grid.SetRow(img, 1); Grid.SetRow(none, 1); Grid.SetRow(name, 2);
+            foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), new GridLength(40) }) g.RowDefinitions.Add(new RowDefinition { Height = h });
+            BuildCooldown();
+            Grid.SetRow(cooldown, 1); Grid.SetRow(none, 1); Grid.SetRow(name, 2);
             name.VerticalAlignment = VerticalAlignment.Center;
-            g.Children.Add(top); g.Children.Add(img); g.Children.Add(none); g.Children.Add(name);
+            g.Children.Add(top); g.Children.Add(cooldown); g.Children.Add(none); g.Children.Add(name);
             Content = g;
         }
 
         public void Show(Cell c, int i, bool on, bool listening)
         {
             Brush R(string n) => (Brush)win.FindResource(n);
-            var s = c.Now;
+            var s = Current = c.Now;
+            cooldown.Visibility = s == null ? Visibility.Collapsed : Visibility.Visible;
             key.Text = listening ? "請按鍵…" : c.On.ToString();
             chip.Background = R("Hot");
             tag.Text = c.Hand != null ? "只換這場" : c.Fixed != null ? "固定" : "自動";
@@ -462,8 +505,10 @@ namespace HD2Hotkeys
             Background = on ? R("CardHot") : R("Card");
             BorderBrush = on ? R("Hot") : R("Line");
             BorderThickness = new Thickness(on ? 2 : 1);
-            ToolTip = s == null ? "點一下可以改按鍵或自己選戰備" : s.Name + "　" + s.Arrows;
-            System.Windows.Automation.AutomationProperties.SetName(this, key.Text + " " + name.Text + " " + tag.Text);
+            string hint = s == null ? "點一下可以改按鍵或自己選戰備" : "左鍵改鍵或選戰備，右鍵或 Shift+F10 校正冷卻";
+            ToolTip = s == null ? hint : c.On + "　" + s.Name + "　" + s.Arrows + "\n" + hint;
+            System.Windows.Automation.AutomationProperties.SetHelpText(this, hint);
+            cooldownDrawn = false;
         }
     }
 

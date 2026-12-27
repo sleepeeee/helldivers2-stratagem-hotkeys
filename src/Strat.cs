@@ -59,7 +59,7 @@ namespace HD2Hotkeys
                 for (int i = 0; i < png.Length; i++) png[i] = b.ReadBytes(b.ReadInt32());
         }
 
-        static Stream Res(string n) => typeof(Data).Assembly.GetManifestResourceStream("HD2Hotkeys.data." + n)
+        internal static Stream Res(string n) => typeof(Data).Assembly.GetManifestResourceStream("HD2Hotkeys.data." + n)
                                        ?? throw new InvalidOperationException("缺少內建資料 " + n);
 
         /// <summary>

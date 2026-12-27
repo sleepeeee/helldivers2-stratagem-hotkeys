@@ -10,8 +10,14 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using HD2Hotkeys;
 
-static class U
+static partial class U
 {
+    static int failed;
+    static void Is(bool ok, string name)
+    {
+        if (!ok) failed++;
+        Console.WriteLine((ok ? "過 " : "★沒過 ") + name);
+    }
     const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
     static object Call(object o, string m, params object[] a) => o.GetType().GetMethod(m, F).Invoke(o, a);
     static Img Open(string name)
@@ -25,7 +31,8 @@ static class U
     }
     static void Test()
     {
-        void Is(bool ok, string n) => Console.WriteLine((ok ? "過 " : "★沒過 ") + n);
+        CooldownBookTests.Run(Is);
+        FieldTests.Model(Is);
         string K(string t, string dev, string inp, int id) => "{\n trigger = \"" + t + "\"\n device_type = \"" + dev + "\"\n input = \"" + inp + "\"\n threshold = 0.2\n input_type = \"Button\"\n fixed_layout_id = " + id + "\n}\n";
         var d = GameConfig.Parse("// x\nsettings = {\n mouse_sensitivity = [\n 0.07\n 0.07\n ]\n}\n");
         Is(d.AllDefault && d.Keys.Menu == Key.LCtrl && d.Keys.Hold && d.Keys.Dirs[0] == Key.W, "沒改過按鍵：用預設，按住左 Ctrl + WASD");
@@ -35,7 +42,8 @@ static class U
         Is(x.Keys == null, "看不懂的打開方式：請使用者自己選");
         var g = GameConfig.Parse("Stratagem = {\n Start = [\n" + K("Hold", "PadXBOX", "XboxLeftShoulder", 0) + "]\n}\n");
         Is(g.AllDefault && g.Keys != null, "只改過手把：鍵盤用預設");
-        Is(GameConfig.Parse("亂七八糟 {{{ ]]]").Keys != null, "檔案壞掉不會當掉");
+        Is(new[] { "", "// 無內容", "亂七八糟 {{{ ]]]", "Stratagem = {\n Start = [", "settings = { ]" }
+            .All(text => GameConfig.Parse(text) == null), "空白、亂碼、未寫完和括號錯誤的設定不覆寫上次的按鍵");
         Is(Combo.Load("1:47").Equals(new Combo(0x47, 1)) && Combo.Load("爛").Key == 0 && Combo.Load(null).Key == 0, "觸發鍵存讀");
         Is(Key.FromHook(0x24, 0x47, false) == Key.FromHook(0x67, 0x47, false), "NumLock 開或關，數字鍵盤 7 是同一顆");
         Is(Key.FromHook(0x24, 0x47, true) == 0x147, "真的 Home 鍵不是數字鍵盤 7");
@@ -49,6 +57,47 @@ static class U
         Put(new[] { "焚燒者FRV", "哨戒格林炮", "哨戒機炮", "哨戒迫擊炮" }, "反坦克消耗品");
         Is(br.Cells[0].Now?.Code == "LDRLDUU" && br.Cells[2].Now?.Code == "DDLUU", "自己選的焚燒者FRV：用一般指令；強化給的反坦克用另一組");
         Is(Data.Icons == 122 && Data.All.Select(q => q.Code).Distinct().Count() == Data.All.Length && Data.Thumb(Data.Find("焚燒者FRV（強化）")) == Data.Thumb(Data.Find("焚燒者FRV")), "每個戰備的指令都不重複，圖示共用");
+        void Feed(Strat item, int seconds, long at)
+        {
+            var rows = new List<CooldownReading> { new CooldownReading(item.Icon, CooldownPhase.Cooling, seconds, .5) };
+            Call(br, "ObserveCooldowns", rows, at);
+            Call(br, "ObserveCooldowns", rows, at+250);
+        }
+        var received = br.Cells[2].Now;
+        var carried = br.Cells[0].Now;
+        var before = br.Cells.Select(c=>c.Now).ToArray();
+        // 直接使用下載頁的繁中畫面。示範圖已縮小且與程式並排，固定增援位置，只測讀秒與交給九格的路徑。
+        var sample = Path.GetFullPath(Path.Combine(Directory.Exists("public/images") ? "public/images" : "docs/images","mission2.jpg"));
+        var game = Open(sample).Crop(0,0,150,66);
+        var timers = new Recog { HudScale=1 }.ReadCooldowns(game,16,35,480);
+        Call(br, "ObserveCooldowns", timers, 100L);
+        Call(br, "ObserveCooldowns", timers, 400L);
+        var reinforcement = br.Cooldowns.Read(Data.Find(Data.Reinforce).Id, 400);
+        Is(reinforcement.Phase==CooldownPhase.Cooling && reinforcement.Seconds==24 && !reinforcement.Manual,
+            "繁中示範圖增援 0:24 經兩次確認後進入九格，秒數由畫面取得");
+        Feed(received, 45, 1000);
+        Feed(carried, 60, 1500);
+        Is(before.SequenceEqual(br.Cells.Select(c=>c.Now)) && br.Cooldowns.Read(received.Id, 2000).Seconds == 44 &&
+            br.Cooldowns.Read(received.Icon, 2000).Phase == CooldownPhase.Unknown,
+            "自選已滿仍核對任務額外給的戰備，單列校時保留九格");
+        Put(new[] { "哨戒機炮", "哨戒格林炮", "焚燒者FRV", "哨戒迫擊炮" }, "反坦克消耗品");
+        Is(br.Cells[3].Now == carried && br.Cooldowns.Read(br.Cells[3].Now.Id, 2500).Seconds == 59 &&
+            br.Cooldowns.Read(br.Cells[0].Now.Id, 2500).Phase == CooldownPhase.Unknown, "配裝換位，冷卻跟著戰備移動");
+        var ordinary = Data.All[received.Icon];
+        var boosted = Data.Given(carried.Icon);
+        br.SetHand(2,ordinary);
+        br.SetHand(3,boosted);
+        Feed(ordinary,25,2600);
+        Feed(boosted,30,3000);
+        Is(br.Cooldowns.Read(ordinary.Id,3400).Phase==CooldownPhase.Unknown &&
+            br.Cooldowns.Read(boosted.Id,3400).Phase==CooldownPhase.Unknown,
+            "手動切換成同圖不同指令時，不能把強化的倒數給自選，或把自選的給強化");
+        Call(br, "NewMatch");
+        Put(new[] { "焚燒者FRV", "哨戒格林炮", "哨戒機炮", "哨戒迫擊炮" }, "焚燒者FRV");
+        Feed(carried, 45, 3000);
+        Is(br.Cooldowns.Read(carried.Id, 3500).Phase == CooldownPhase.Unknown &&
+            br.Cooldowns.Read(Data.Given(carried.Icon).Id, 3500).Phase == CooldownPhase.Unknown &&
+            br.Cooldowns.Read(received.Id, 3500).Phase == CooldownPhase.Unknown, "換場清舊倒數，強化與自選同圖時不套錯戰備");
         br.Dispose(); be.Dispose();
         // 玩家的真畫面（2560×1440，畫面比較亮）：以前「軌道精準攻擊」「飛鷹機槍掃射」認不出來
         var card = new Recog().ReadCard(Open("card_bright.png"), 70, 1029, 1440);
@@ -138,17 +187,25 @@ static class U
     static void Main(string[] a)
     {
         if (a[0] == "--guard") return; // 備援會用同一個執行檔再開一次，測試時不需要
-        string dir = a[0]; double k = a.Length > 1 && a[1] != "mem" ? double.Parse(a[1]) : 1;
+        bool interactive = a.Length == 3 && a[1] == "--keyboard";
+        string dir = a[0]; double k = !interactive && a.Length > 1 && a[1] != "mem" ? double.Parse(a[1]) : 1;
         Directory.CreateDirectory(dir);
         HD2Hotkeys.Settings.Dir = Path.Combine(dir, "data");
         new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var s = HD2Hotkeys.Settings.Load();
         var cfg = GameConfig.Read(); if (cfg?.Keys != null) s.Keys = cfg.Keys;
         Console.WriteLine(cfg == null ? "沒有設定檔" : $"選單 {Key.Name(s.Keys.Menu)} 按住={s.Keys.Hold} 方向 {string.Join(" ", System.Linq.Enumerable.Select(s.Keys.Dirs, Key.Name))}\n" + string.Join("\n", System.Linq.Enumerable.Select(cfg.Used, u => Key.Name(u.Key) + "=" + u.Value)));
-        try { Test(); } catch (Exception x) { while (x.InnerException != null) x = x.InnerException; Console.WriteLine("★沒過 測試中斷：" + x.GetType() + " " + x.Message + x.StackTrace); }
+        if (!interactive) try { Test(); } catch (Exception x) { while (x.InnerException != null) x = x.InnerException; Is(false, "測試中斷：" + x.GetType() + " " + x.Message + x.StackTrace); }
+        if (interactive) { s.Ready = true; s.Save(); }
         var e = new Engine { Paused = true };
         var b = new Brain(e, s);
         var w = new MainWindow(s, e, b, GameConfig.Read());
+        if (interactive)
+        {
+            CooldownKeyboard(w, b);
+            FieldTests.Keyboard(w, b, e, Is, a[2]);
+            Environment.Exit(failed == 0 ? 0 : 1);
+        }
         void Shot(string n, double W = 1044, double H = 681)
         {
             var c = (FrameworkElement)w.Content;
@@ -168,8 +225,12 @@ static class U
         card.Mine = new[] { K("軌道380mm高爆彈彈幕"), K("可攜式絕地彈"), new Slot { State = Seen.Unknown }, K("毒氣彈哨戒迫擊炮") };
         card.Mission = new List<int> { Data.Find("絕地彈").Id, Data.Find("類星體大砲").Id, Data.Find("軌道彩紙秀").Id }; card.Unsure.Add("SSSD傳遞或上傳資料");
         Call(b, "Use", card, "測試"); Call(w, "Draw"); Shot("home1");
+        CooldownPages(w, b, Shot);
         Call(w, "StartEdit", 1); Shot("edit");
         Call(w, "StopEdit"); Call(w, "OnSettings", null, null); Shot("set"); Shot("setfull", 1044, 1300);
-        Environment.Exit(0);
+        Call(w, "OnBack", null, null);
+        FieldTests.Pages(w, b, e, Is, n => { Shot(n); Shot(n + "-small", 924, 601); });
+        Console.WriteLine($"介面和設定檔測試結束，沒過 {failed} 項");
+        Environment.Exit(failed == 0 ? 0 : 1);
     }
 }

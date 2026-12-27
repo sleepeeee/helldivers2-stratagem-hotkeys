@@ -107,6 +107,47 @@ namespace HD2Hotkeys
         bool full;             // 自己選的 4 個都認到了
         volatile bool doubt;   // 離開過遊戲，格子可能是上一場的，要再核對
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew(); // 不用開機時間，開機太久會變負數
+        public static long NowMs => clock.ElapsedMilliseconds;
+        public readonly CooldownBook Cooldowns = new CooldownBook();
+        public CooldownReading GetCooldown(Strat item) => item == null ? new CooldownReading(-1, CooldownPhase.Unknown) : Cooldowns.Read(item.Id, NowMs);
+        int matchVersion;
+        public int MatchVersion { get { lock (gate) return matchVersion; } }
+        public void SetCooldown(int match, int cell, Strat item, int seconds)
+        {
+            lock (gate)
+            {
+                // 固定戰備會沿用同一個物件。即使畫面還沒重畫，也不能讓舊場次的校時寫入新場次。
+                if (match != matchVersion || cell < 0 || cell >= Cells.Length || item == null || Cells[cell].Now != item) return;
+                Cooldowns.SetManual(item.Id, seconds, NowMs);
+            }
+            Changed?.Invoke();
+        }
+
+        // 同一圖示可能對應不同指令。只在目前九格中有唯一對應時才更新；手動指定的格子也依戰備追蹤。
+        void ObserveCooldowns(List<CooldownReading> rows, long now)
+        {
+            var accepted = new List<CooldownReading>();
+            lock (gate)
+            {
+                foreach (var row in rows)
+                {
+                    var matches = Cells.Select(c => c.Now).Where(s => s != null && s.Icon == row.Icon).Distinct().ToArray();
+                    if (matches.Length != 1 || matches[0].Twin) continue;
+                    var given = Data.Given(row.Icon);
+                    if (given.Id != row.Icon)
+                    {
+                        // 任務強化與自選可能共用一張圖。手動換格也不能改掉畫面上那一列的實際來源。
+                        bool extra = shown != null && shown.Mission.Contains(row.Icon);
+                        bool mine = shown != null && shown.Mine.Any(m => m.State == Seen.Known && m.Id == row.Icon);
+                        if (extra == mine || matches[0].Id != (extra ? given.Id : row.Icon)) continue;
+                    }
+                    var value = row;
+                    value.Icon = matches[0].Id;
+                    accepted.Add(value);
+                }
+            }
+            if (Cooldowns.Observe(accepted, now)) Changed?.Invoke();
+        }
         public event Action Tick; // 遊戲在最前面時，約每 5 秒一次
 
         public Brain(Engine e, Settings s)
@@ -119,17 +160,94 @@ namespace HD2Hotkeys
         }
 
         // ---------- 使用者改格子 ----------
-        public void SetKey(int i, Combo c) { lock (gate) { for (int j = 0; j < 9; j++) if (j != i && Cells[j].On.Equals(c)) Cells[j].On = Cells[i].On; Cells[i].On = c; } Keep(); }
-        public void SetKeys(Combo[] c) { lock (gate) for (int j = 0; j < 9; j++) Cells[j].On = c[j]; Keep(); }
-        public void SetFixed(int i, Strat s) { lock (gate) { Cells[i].Fixed = s; Cells[i].Hand = null; Assign(); } Keep(); }
-        public void SetHand(int i, Strat s) { lock (gate) { Cells[i].Hand = s; Assign(); } Push(); }
+        Cell[] undo;
+        public bool CanUndo { get { lock (gate) return undo != null; } }
+        public bool Saved { get; private set; } = true;
 
-        void Keep()
+        public CellSave[] Snapshot()
         {
-            lock (gate) set.Cells = Cells.Select(c => new CellSave { On = c.On.Save(), Fixed = c.Fixed?.Name }).ToArray();
-            set.Save();
-            Push();
+            lock (gate) return Cells.Select(c => new CellSave { On = c.On.Save(), Fixed = c.Fixed?.Name }).ToArray();
         }
+
+        // 只記使用者改動。自動辨識的戰備一律依當前畫面重算。
+        bool Change(Action change, bool restore = false)
+        {
+            bool persist;
+            lock (gate)
+            {
+                if (restore && undo == null) return false;
+                var before = Cells.Select(c => new Cell { On = c.On, Fixed = c.Fixed, Hand = c.Hand }).ToArray();
+                change();
+                persist = Cells.Where((c, i) => !c.On.Equals(before[i].On) || c.Fixed != before[i].Fixed).Any();
+                if (!persist && !Cells.Where((c, i) => c.Hand != before[i].Hand).Any()) return true;
+                undo = restore ? null : before;
+                Assign();
+                if (persist) set.Cells = Snapshot();
+            }
+            Push();
+            if (persist) Saved = set.Save();
+            return true;
+        }
+
+        public void SetKey(int i, Combo c) => Change(() =>
+        {
+            for (int j = 0; j < 9; j++) if (j != i && Cells[j].On.Equals(c)) Cells[j].On = Cells[i].On;
+            Cells[i].On = c;
+        });
+        public void SetKeys(Combo[] c) => Change(() => { for (int j = 0; j < 9; j++) Cells[j].On = c[j]; });
+        public void SetFixed(int i, Strat s) => Change(() => { Cells[i].Fixed = s; Cells[i].Hand = null; });
+        public void SetHand(int i, Strat s) => Change(() => Cells[i].Hand = s);
+        public void ClearHands() => Change(() => { foreach (var c in Cells) c.Hand = null; });
+        public CellSave[] PreviewFour(Strat[] four)
+        {
+            lock (gate)
+            {
+                var cells = Snapshot();
+                for (int i = 0; i < cells.Length; i++) cells[i].Fixed = Cells[i].Now?.Name;
+                for (int i = 0; i < mineAt.Length; i++) cells[mineAt[i]].Fixed = four[i].Name;
+                return cells;
+            }
+        }
+        public void UseFour(Strat[] four, bool permanent)
+        {
+            if (four == null || four.Length != 4 || four.Any(s => s == null) || four.Distinct().Count() != 4) return;
+            Change(() =>
+            {
+                for (int i = 0; i < mineAt.Length; i++)
+                {
+                    var cell = Cells[mineAt[i]];
+                    if (permanent) cell.Fixed = four[i];
+                    cell.Hand = permanent ? null : four[i];
+                }
+            });
+        }
+        public void ResetSlots() => Change(() =>
+        {
+            var defaults = Settings.Fresh();
+            for (int i = 0; i < Cells.Length; i++) { Cells[i].Fixed = Data.Find(defaults[i].Fixed); Cells[i].Hand = null; }
+        });
+        public bool Apply(CellSave[] saved)
+        {
+            if (Profile.Check(saved) != null) return false;
+            return Change(() =>
+            {
+                for (int i = 0; i < Cells.Length; i++)
+                {
+                    Cells[i].On = Combo.Load(saved[i].On);
+                    Cells[i].Fixed = Data.Find(saved[i].Fixed);
+                    Cells[i].Hand = null;
+                }
+            });
+        }
+        public bool Undo() => Change(() =>
+        {
+            for (int i = 0; i < Cells.Length; i++)
+            {
+                Cells[i].On = undo[i].On;
+                Cells[i].Fixed = undo[i].Fixed;
+                Cells[i].Hand = undo[i].Hand;
+            }
+        }, true);
 
         /// <summary>把 9 格交給送鍵的部分，並通知介面。</summary>
         void Push()
@@ -179,10 +297,25 @@ namespace HD2Hotkeys
             Push();
         }
 
-        void NewMatch() { lock (gate) { foreach (var c in Cells) c.Hand = null; } Use(null, ""); }
+        void NewMatch()
+        {
+            lock (gate)
+            {
+                matchVersion++;
+                Cooldowns.Reset();
+                missionAt = -1;
+                playedMission = false;
+                undo = null;
+                foreach (var c in Cells) c.Hand = null;
+                menuWas = null;
+                Use(null, "");
+            }
+        }
 
         // ---------- 看畫面 ----------
         const int Gone = 45000;
+        long missionAt = -1;
+        bool playedMission;
         void Loop()
         {
             var eye = new Recog { HudScale = HudScale };
@@ -239,7 +372,8 @@ namespace HD2Hotkeys
                     if (open)
                     {
                         // 卡片不見夠久，才算新的一場。切出去、或打開戰備清單蓋住卡片都不算，手動選的才不會不見
-                        if (closed >= Gone) { NewMatch(); was = null; left = false; }
+                        if (closed >= Gone || playedMission) { NewMatch(); was = null; left = false; }
+                        missionAt = -1;
                         closed = 0;
                         cardAt = now;
                         wait = 250;
@@ -267,8 +401,10 @@ namespace HD2Hotkeys
                     {
                         was = null;
                         closed += Math.Min(step, 1000);
-                        // 沒認齊（例如任務中才開這個程式），或離開過遊戲：從任務中的戰備選單補認。都對了就不再看
-                        if ((shown == null || doubt || !full && (shown.FromMenu || shown.Mine.Any(m => m.State == Seen.Empty))) && now - cardAt > 1500 && FromMenu(eye, scr, hwnd, now, ref menuAt)) wait = 150;
+                        // 裝備已認齊仍要讀左上角。單列提示只能校時，配裝仍只從原有的完整選單補認。
+                        bool needRoster = shown == null || doubt || !full && (shown.FromMenu || shown.Mine.Any(m => m.State == Seen.Empty));
+                        if (now - cardAt > 450 && Native.GetForegroundWindow() == hwnd)
+                            wait = FromMenu(eye, scr, hwnd, now, ref menuAt, needRoster && now-cardAt > 1500);
                         int blank;
                         lock (gate) blank = mineAt.Count(i => Cells[i].Now == null);
                         if (shown == null && blank > 0) Say("遊戲開著", "還沒看到選戰備畫面。任務中打開一次戰備選單也可以");
@@ -285,39 +421,56 @@ namespace HD2Hotkeys
         }
 
         List<int> menuWas;
-        /// <summary>回傳 true 代表剛讀到一次，馬上再看一次確認。</summary>
-        bool FromMenu(Recog eye, Screen scr, IntPtr hwnd, long now, ref long scanAt)
+        /// <summary>回傳下次確認畫面的間隔，單位為毫秒。</summary>
+        int FromMenu(Recog eye, Screen scr, IntPtr hwnd, long now, ref long scanAt, bool needRoster)
         {
             foreach (var v in View.Of(hwnd, false))
             {
+                if (Native.GetForegroundWindow() != hwnd) break;
                 double old = eye.HudScale;
-                bool scan = old == 0 || now - scanAt > 60000;
-                if (old == 0)
-                {   // 還沒量過介面大小：大部分人是 100%，每次都先試這個，很快。全部大小都試比較花時間，10 秒才做一次
-                    eye.HudScale = 1;
-                    var q = eye.MenuBox(v.H, false);
-                    if (eye.FindMenu(v.Shot(scr, q), q.X0, q.Y0, v.H, false, out _, out _)) { old = 1; scan = false; }
-                    else eye.HudScale = 0;
-                }
-                if (scan && now - scanAt < 10000) return false;
-                if (scan) { scanAt = now; eye.HudScale = 0; }
+                // 每次先找上次的位置。只在找不到時重新量縮放與邊界，避免固定週期漏讀。
+                if (old == 0) eye.HudScale = 1;
                 var b = eye.MenuBox(v.H, false);
-                if (!eye.FindMenu(v.Shot(scr, b), b.X0, b.Y0, v.H, scan, out _, out _)) { eye.HudScale = old; continue; }
+                if (!eye.FindMenu(v.Shot(scr,b),b.X0,b.Y0,v.H,false,out int px,out int py))
+                {
+                    eye.HudScale = old;
+                    if (now-scanAt < 10000 || Native.GetForegroundWindow() != hwnd) continue;
+                    eye.HudScale = 0;
+                    b = eye.MenuBox(v.H,false);
+                    if (!eye.FindMenu(v.Shot(scr,b),b.X0,b.Y0,v.H,true,out px,out py)) { eye.HudScale=old; continue; }
+                }
+                if (Native.GetForegroundWindow() != hwnd) break;
                 HudScale = eye.HudScale;
                 if (set.HudScale != HudScale) { set.HudScale = HudScale; set.Save(); }
+                if (missionAt < 0) missionAt = now;
+                if (now-missionAt >= 1500) playedMission = true;
+                var box = eye.StatusBox(v.H);
+                var image = v.Shot(scr, box);
+                long capturedAt = NowMs;
+                if (Native.GetForegroundWindow() != hwnd) break;
+                // 小塊定位和讀取狀態之間，畫面可能已切換。重新核對同張圖中的增援。
+                if (!eye.FindMenu(image,0,0,v.H,false,out px,out py)) continue;
+                var samples = eye.ReadCooldowns(image, px, py, v.H);
+                int interval = samples.Count == 0 ? 420 : 290;
+                ObserveCooldowns(samples, capturedAt);
+                if (!needRoster) { menuWas = null; return interval; }
+                if (Native.GetForegroundWindow() != hwnd) break;
                 b = eye.MenuBox(v.H, true);
                 var rows = eye.ReadMenu(v.Shot(scr, b), 0, 0, v.H);
-                if (rows == null) { menuWas = null; return false; }
-                if (menuWas == null || !menuWas.SequenceEqual(rows)) { menuWas = rows; return true; }
+                if (rows == null) { menuWas = null; return interval; }
+                if (menuWas == null || !menuWas.SequenceEqual(rows)) { menuWas = rows; return 150; }
                 menuWas = null;
                 var c = Decide(shown, doubt, rows, out bool fresh, out bool same);
                 if (same) doubt = false;
-                if (c == null) return false;
+                if (c == null) return interval;
                 if (fresh) NewMatch();
                 Use(c, "任務中的選單");
-                return false;
+                return interval;
             }
-            return false;
+            if (now-scanAt >= 10000) scanAt = now;
+            missionAt = -1;
+            Cooldowns.Observe(null, now);
+            return 550;
         }
 
         /// <summary>

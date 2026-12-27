@@ -417,6 +417,12 @@ namespace HD2Hotkeys
             {
                 int a = runs[i], b = runs[i+1];
                 if (b-a < 15 || b-a > 25 || Math.Abs(a-88-28.5*arrows) > 5) break;
+                // 單條橫線也會產生相同的欄寬峰值，亮部必須跨越多個高度。
+                int height=0;
+                for (int j=5; j<26 && height<6; j++)
+                    for (int k=a; k<b; k++)
+                        if (strip[j*W+k]>threshold) { height++; break; }
+                if (height<6) break;
                 arrows++;
             }
             bool onlyArrows=arrows>=3 && runs.Count==arrows*2 && white==0;

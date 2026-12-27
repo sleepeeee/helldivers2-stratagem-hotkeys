@@ -400,6 +400,7 @@ static class E
                         Console.WriteLine("APP_VERIFY " + item + " " + string.Join(" / ",labels));
                         bool valid = labels.Any(s=>{
                             if (!s.Contains(phase)) return false;
+                            if (min<0) return s.EndsWith(phase,StringComparison.Ordinal);
                             var t = s.Split(' ').Last().Split(':');
                             return t.Length==2 && int.TryParse(t[0],out int m) && int.TryParse(t[1],out int sec)
                                 && m*60+sec>=min && m*60+sec<=max;
@@ -409,6 +410,14 @@ static class E
                     Sample("mission", scene, null);
                     Sample("menu", open, null);
                     Verify("傳送背包","冷卻中",274,288);
+                    Verify("重新補給","已就緒",-1,-1);
+                    // 收起選單，讓原本的就緒訊號停止刷新。送指令後不投擲，也不顯示任何冷卻畫面。
+                    Show(scene);
+                    Thread.Sleep(900);
+                    Ok(Fire(()=>Tap(0x50,15),4)==Want("DDUR",0x10,false,arrows),"未投擲時補給指令完整送達");
+                    Verify("重新補給","已就緒",-1,-1);
+                    Thread.Sleep(1250);
+                    Verify("重新補給","已就緒",-1,-1);
                     Sample("switch", open, changed);
                     Show(changed);
                     Thread.Sleep(2100);

@@ -14,21 +14,26 @@ namespace HD2Hotkeys
         sealed class Line
         {
             public readonly float[] Pixels = new float[W * H];
+            public readonly float[] Peaks = new float[W];
+            public Img Source;
             public int Size, Seconds;
             public string Word;
+            public int LabelIndex=-1, DX, DY;
             public bool KnownTime;
         }
         readonly Line[] lines = new Line[16];
         float[] strip;
-        public void Forget() { Array.Clear(lines,0,lines.Length); strip = null; }
+        public void Forget() { Array.Clear(lines,0,lines.Length); strip = peak = null; }
         readonly double[] row = new double[32 * 9];
-        readonly float[] peak = new float[W];
+        float[] peak;
         readonly List<int> runs = new List<int>();
         static readonly Dictionary<string, double[]> samples = new Dictionary<string, double[]>();
         static readonly double[][] digits;
         static readonly double[][] softDigits;
+        static readonly double[] softDiagonals;
         static readonly string[] labels;
-        static readonly double[][] references;
+        static readonly double[][] references, zh;
+        readonly double[] scores = new double[Math.Max(labels.Length,10)];
         bool small;
 
         static HudText()
@@ -47,8 +52,10 @@ namespace HD2Hotkeys
             }
             digits = Enumerable.Range(0, 10).Select(i => samples[i.ToString()]).ToArray();
             softDigits = digits.Select(Soften).ToArray();
+            softDiagonals = softDigits.Select(Diagonal).ToArray();
             labels = samples.Keys.Where(k => k.Length > 1 && !k.StartsWith("Zh",StringComparison.Ordinal)).ToArray();
             references = labels.Select(k=>samples[k]).ToArray();
+            zh = new[] { samples["ZhCooldown"], samples["ZhInbound"] };
         }
 
         // 字高很小時，一個螢幕像素會混到相鄰筆畫。以相同的低通濾波處理參照數字。
@@ -77,21 +84,75 @@ namespace HD2Hotkeys
             return (Light(a,n)*(1-u) + Light(a,n+3)*u)*(1-v) + (Light(a,m)*(1-u) + Light(a,m+3)*u)*v;
         }
 
-        // 只保留亮度，背景顏色和曝光變化不影響比對。
+        // 每行只做一次水平插值。相鄰兩行共用的那行不再讀四次 RGB。
+        readonly int[] sourceCol = new int[W];
+        readonly float[] mix = new float[W];
+        float[] upper = new float[W], lower = new float[W];
+        void Horizontal(Img image, int y, float[] dest)
+        {
+            int start = 3*y*image.W;
+            for (int i=78; i<W; i++)
+            {
+                int n = sourceCol[i];
+                if (n < 0) { dest[i]=0; continue; }
+                float u=mix[i];
+                dest[i]=Light(image,start+n)*(1-u) + Light(image,start+n+3)*u;
+            }
+        }
+
         void Sample(Img image, int x, int y, int size, Line line)
         {
             strip = line.Pixels;
-            if (line.Size != size) { line.Size = size; line.Word = null; line.KnownTime = false; }
+            peak = line.Peaks;
+            if (line.Size != size) { line.Size = size; line.Word = null; line.KnownTime = false; line.Source = null; line.LabelIndex=-1; }
             double scale = size / 57.0;
             bool direct = size == 57 && x >= 0 && y >= 0 && x+W < image.W && y+29+H < image.H;
-            for (int i = 78; i < W; i++)
+            // 只快取原尺寸及較小的字帶，包含右、下插值鄰點。畫面缺邊時重新讀，避免裁切後沿用前一幀。
+            if (size <= 57)
             {
-                double sx = x+(i+0.5)*scale-0.5;
-                float max = 0;
-                for (int j = 0; j < H; j++)
+                int x0=(int)(x+78.5*scale-.5), y0=(int)(y+29.5*scale-.5);
+                int x1=(int)(x+(W-.5)*scale-.5)+2, y1=(int)(y+(28.5+H)*scale-.5)+2;
+                if (x0>=0 && y0>=0 && x1<=image.W && y1<=image.H)
                 {
-                    float v = direct ? Light(image,((y+29+j)*image.W+x+i)*3)
-                                     : Pixel(image,sx,y+(j+29.5)*scale-0.5);
+                    if (image.SameRegion(line.Source,x0,y0,x1-x0,y1-y0,true)) return;
+                    line.Source=image.Crop(x0,y0,x1,y1,line.Source);
+                }
+                else line.Source=null;
+            }
+            if (!direct)
+                for (int i=78; i<W; i++)
+                {
+                    double sx=x+(i+.5)*scale-.5;
+                    sourceCol[i]=sx<0 || sx>=image.W-1 ? -1 : (int)sx*3;
+                    mix[i]=(float)(sx-(int)sx);
+                }
+            Array.Clear(peak,78,W-78);
+            int last=-2;
+            for (int j=0; j<H; j++)
+            {
+                float dy=0;
+                int start=((y+29+j)*image.W+x)*3;
+                bool outside=false;
+                if (!direct)
+                {
+                    double sy=y+(j+29.5)*scale-.5;
+                    outside=sy<0 || sy>=image.H-1;
+                    if (!outside)
+                    {
+                        int iy=(int)sy;
+                        dy=(float)(sy-iy);
+                        if (iy!=last)
+                        {
+                            if (iy==last+1) { var tmp=upper; upper=lower; lower=tmp; }
+                            else Horizontal(image,iy,upper);
+                            Horizontal(image,iy+1,lower);
+                            last=iy;
+                        }
+                    }
+                }
+                for (int i=78; i<W; i++)
+                {
+                    float v=direct ? Light(image,start+i*3) : outside ? 0 : upper[i]*(1-dy)+lower[i]*dy;
                     int n = j*W+i;
                     if (strip[n] != v)
                     {
@@ -100,9 +161,8 @@ namespace HD2Hotkeys
                         // Word 最右取到繁中第 4 個字的第 186 欄（含雙線性插值）。
                         if (i < 192) line.Word = null;
                     }
-                    if (j >= 5 && j < 26 && v > max) max = v;
+                    if (j >= 5 && j < 26 && v > peak[i]) peak[i] = v;
                 }
-                peak[i] = max;
             }
         }
 
@@ -139,15 +199,54 @@ namespace HD2Hotkeys
             return norm < 100*cols*rows ? 0 : Math.Sqrt(norm);
         }
 
-        double Match(double[] refRow, double norm)
+        // 同一小塊筆畫依序和所有候選比對。共用輸入但各自累加，保留同分與浮點順序。
+        void Compare(double[][] templates, double norm)
         {
-            double dot = 0;
-            for (int i = 0; i < refRow.Length; i++) dot += refRow[i]*row[i];
-            return dot / norm;
+            int n=templates[0].Length, d=0;
+            for (; d+3<templates.Length; d+=4)
+            {
+                var a=templates[d]; var b=templates[d+1]; var c=templates[d+2]; var e=templates[d+3];
+                double p=0, q=0, r=0, s=0;
+                for (int j=0; j<n; j++)
+                {
+                    double v=row[j];
+                    p+=v*a[j]; q+=v*b[j]; r+=v*c[j]; s+=v*e[j];
+                }
+                scores[d]=p/norm; scores[d+1]=q/norm; scores[d+2]=r/norm; scores[d+3]=s/norm;
+            }
+            if (d+1<templates.Length)
+            {
+                var a=templates[d]; var b=templates[d+1];
+                double p=0, q=0;
+                for (int j=0; j<n; j++) { double v=row[j]; p+=v*a[j]; q+=v*b[j]; }
+                scores[d]=p/norm; scores[d+1]=q/norm;
+                d+=2;
+            }
+            if (d<templates.Length)
+            {
+                var a=templates[d];
+                double p=0;
+                for (int j=0;j<n;j++) p+=row[j]*a[j];
+                scores[d]=p/norm;
+            }
         }
 
-        string Word()
+        string Word(Line line)
         {
+            // 只把上次的位置當搜尋起點。這一幀仍逐一檢查所有文字，只有清楚且明顯勝出才提早結束。
+            int hint=line.LabelIndex;
+            if (hint>=0)
+            {
+                double norm=Project(118.35+line.DX,15.5+line.DY,62.7,19.38,32,9);
+                if (norm>0)
+                {
+                    Compare(references,norm);
+                    double other=0;
+                    for(int i=0;i<labels.Length;i++) if (i!=hint) other=Math.Max(other,scores[i]);
+                    if (scores[hint]>=.87 && scores[hint]-other>=.20) return labels[hint];
+                }
+            }
+            line.LabelIndex=-1;
             double best = 0.63;
             string label = "";
             for (int dx = -4; dx <= 4; dx++)
@@ -155,10 +254,15 @@ namespace HD2Hotkeys
                 {
                     double norm = Project(118.35+dx, 15.5+dy, 62.7, 19.38, 32, 9);
                     if (norm == 0) continue;
+                    Compare(references,norm);
                     for (int i = 0; i < labels.Length; i++)
                     {
-                        double v = Match(references[i], norm);
-                        if (v > best) { best = v; label = labels[i]; }
+                        double v = scores[i];
+                        if (v > best)
+                        {
+                            best=v; label=labels[i];
+                            line.LabelIndex=i; line.DX=dx; line.DY=dy;
+                        }
                     }
                 }
             if (label.Length > 0) return label;
@@ -170,7 +274,8 @@ namespace HD2Hotkeys
                 {
                     double norm = Project(135+dx, 15+dy, 93.9, 22, 24, 7);
                     if (norm == 0) continue;
-                    double c = Match(samples["ZhCooldown"], norm), t = Match(samples["ZhInbound"], norm);
+                    Compare(zh,norm);
+                    double c=scores[0], t=scores[1];
                     if (Math.Max(c,t) > best)
                     {
                         best = Math.Max(c,t);
@@ -181,7 +286,21 @@ namespace HD2Hotkeys
             return margin > .075 ? label : "";
         }
 
-        int Digit(double x, double y, double scale, out double confidence)
+        // 小字的筆畫只剩一兩個像素。比較左右兩側的明暗在上下半部如何變化，
+        // 例如 5 在左下有開口，6 沒有。扣除同列背景後再和整個字的對比一起歸一化。
+        static double Diagonal(double[] pixels)
+        {
+            double diff = 0;
+            for (int i=0; i<3; i++)
+                for (int j=3; j<=4; j++)
+                {
+                    int top = j*9, bottom = (11-j)*9;
+                    diff += pixels[top+i]-pixels[top+8-i]+pixels[bottom+8-i]-pixels[bottom+i];
+                }
+            return diff/6;
+        }
+
+        int Digit(double x, double y, double scale, bool compact, out double confidence)
         {
             int number = -1;
             double best = 0, next = 0;
@@ -189,9 +308,14 @@ namespace HD2Hotkeys
             {
                 double norm = Project(x+0.62*dx, y, 12.8*scale, 17.5*scale, 9, 12);
                 if (norm == 0) continue;
+                double diagonal = compact ? Diagonal(row)/norm : 0;
+                Compare(small ? softDigits : digits,norm);
                 for (int d = 0; d < 10; d++)
                 {
-                    double score = Match(small ? softDigits[d] : digits[d], norm);
+                    double score = scores[d];
+                    // 只替整體筆畫已經相似、兩邊開口方向又一致的字補分。
+                    if (compact && score > .40)
+                        score += (1-score)*Math.Max(0,Math.Min(1,5*diagonal*softDiagonals[d]));
                     if (score > best)
                     {
                         if (number != d) next = best;
@@ -211,18 +335,19 @@ namespace HD2Hotkeys
         {
             int winner = -1;
             double high = 0, second = 0;
+            bool compact = translated && small;
             void TryCenter(double colon)
             {
                 if (translated && (colon < 225 || colon > 265)) return;
                 foreach (double scale in scales)
-                    for (int dy = -3; dy <= 3; dy++)
+                    for (double dy = -3; dy <= 3; dy += compact ? .5 : 1)
                     {
-                        if (translated && small && scale < 1.1) continue;
+                        if (compact && scale < 1.1) continue;
                         int total = 0, n = 0;
                         double quality = 0;
                         foreach (int dx in offset)
                         {
-                            int d = Digit(colon+dx*scale, 15.5+dy, scale, out double score);
+                            int d = Digit(colon+dx*scale, 15.5+dy, scale, compact, out double score);
                             if (d < 0 || n == 2 && d > 5) break;
                             total = (n == 2 ? total*6 : total*10) + d;
                             quality += score;
@@ -246,7 +371,7 @@ namespace HD2Hotkeys
                     Math.Abs(0.5*(runs[k+4]+runs[k+5])-colon-22) > 6) continue;
                 TryCenter(colon);
             }
-            if (translated && high < 2.72)
+            if (translated && (compact || high < 2.72))
             {
                 // 縮小後兩個 0 可能連在一起。只有已認出文字，且分秒寬度吻合才嘗試整串對齊。
                 int left = 200, right = 284;
@@ -286,13 +411,22 @@ namespace HD2Hotkeys
                 if (j >= size*0.88) bottom++;
             }
             double fill = white / (double)size;
-            string word = line.Word ?? (line.Word = Word());
-            if (!line.KnownTime)
+            // 完整等距箭頭列沒有分秒欄，仍需核對邊框、亮度和圖示。混有其他筆畫時走完整判讀。
+            int arrows = 0;
+            for (int i = 0; i+1 < runs.Count && i < 16; i+=2)
+            {
+                int a = runs[i], b = runs[i+1];
+                if (b-a < 15 || b-a > 25 || Math.Abs(a-88-28.5*arrows) > 5) break;
+                arrows++;
+            }
+            bool onlyArrows=arrows>=3 && runs.Count==arrows*2 && white==0;
+            string word = onlyArrows ? "" : line.Word ?? (line.Word = Word(line));
+            if (!onlyArrows && !line.KnownTime)
             {
                 line.Seconds = ReadClock(word == "ZhCooldown" || word == "ZhInbound");
                 line.KnownTime = true;
             }
-            int seconds = line.Seconds;
+            int seconds = onlyArrows ? -1 : line.Seconds;
             if (word == "ZhCooldown") word = "Cooldown";
             if (word == "ZhInbound") word = "Inbound";
             if (seconds >= 0)
@@ -311,13 +445,6 @@ namespace HD2Hotkeys
             if (word == "Activating" || word == "Impact") return new CooldownReading(id, CooldownPhase.Busy);
             if (word == "Ready" && white == 0) return new CooldownReading(id, CooldownPhase.Ready);
             // 看得到完整的方向箭頭才判可用。暗掉、被遮住的圖示不因箭頭仍在就亮綠燈。
-            int arrows = 0;
-            for (int i = 0; i+1 < runs.Count && i < 12; i+=2)
-            {
-                int a = runs[i], b = runs[i+1];
-                if (b-a < 15 || b-a > 25 || Math.Abs(a-88-28.5*arrows) > 5) break;
-                arrows++;
-            }
             if (arrows >= 3 && white == 0)
             {
                 float frame = Pixel(image, x+size*0.025, y+size*0.28);

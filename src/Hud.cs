@@ -6,7 +6,8 @@ namespace HD2Hotkeys
     public sealed partial class Recog
     {
         readonly HudText text = new HudText();
-        readonly Dictionary<int, Tuple<Img, Slot>> lastStatus = new Dictionary<int, Tuple<Img, Slot>>();
+        HudText nativeText;
+        readonly Dictionary<int, Tuple<Img, Slot, bool>> lastStatus = new Dictionary<int, Tuple<Img, Slot, bool>>();
 
         public Box StatusBox(int h)
         {
@@ -16,11 +17,11 @@ namespace HD2Hotkeys
         }
 
         // 量外框水平邊緣。收起選單後可能只剩最上面的增援和中間一列，不假定戰備連在一起。
-        static int Edge(Img a, int x, int y, int s)
+        static int Edge(Img a, int x, int y, int s, int points=8)
         {
             int line = (a.W*y+x)*3;
             int lo = 255, hi = 0;
-            for (int k = 1; k <= 8; k++)
+            for (int k = 1; k <= points; k++)
             {
                 int n = line + (s*k/10)*3;
                 int v = (int)(a.P[n]+a.P[n+1]+a.P[n+2])/3;
@@ -36,6 +37,8 @@ namespace HD2Hotkeys
             int top = Math.Max(Edge(a,x,y+inset,s),Edge(a,x,y,s));
             if (top == 0) return 0;
             int bottom = Math.Max(Edge(a,x,y+s-1-inset,s),Edge(a,x,y+s-1,s));
+            // 次數角標可能蓋住右下角。上邊仍需完整，下邊另外檢查不含角標的七點。
+            if (bottom == 0) bottom = Math.Max(Edge(a,x,y+s-1-inset,s,7),Edge(a,x,y+s-1,s,7));
             if (bottom == 0) return 0;
             // 外框和框旁應該有明暗或顏色差，排除天空或背景中的大色塊。
             double strength = 0;
@@ -69,13 +72,40 @@ namespace HD2Hotkeys
                 }
         }
 
+        // 小視窗先用放大的圖認圖示。分秒筆畫可能在放大時黏在一起，回看同一幀的原始字帶。
+        CooldownReading ReadLine(Img image, Img native, int x, int y, int size, int id, int row)
+        {
+            var value = text.Read(image,x,y,size,id,row);
+            if (native==null || value.Seconds>=0 || value.Phase!=CooldownPhase.Unknown &&
+                value.Phase!=CooldownPhase.Cooling && value.Phase!=CooldownPhase.Inbound) return value;
+            if (nativeText==null) nativeText=new HudText();
+            double sx=(double)native.W/image.W, sy=(double)native.H/image.H;
+            var raw=nativeText.Read(native,R(x*sx),R(y*sy),R(size*sy),id,row);
+            if (raw.Phase==CooldownPhase.Busy) return raw;
+            if (raw.Seconds<0 || value.Phase!=CooldownPhase.Unknown && raw.Phase!=value.Phase) return value;
+            return raw;
+        }
+
         /// <summary>輸入左上角區域。錨點使用該區域內的座標，不含螢幕偏移。只回傳看得懂的狀態。</summary>
-        public List<CooldownReading> ReadCooldowns(Img a, int x, int y, int h)
+        public List<CooldownReading> ReadCooldowns(Img a, int x, int y, int h, Img native = null)
         {
             int size = R(RowSize * HudScale * h/RefH);
             var result = new List<CooldownReading>();
+            if (native!=null)
+            {
+                double sx=(double)native.W/a.W, sy=(double)native.H/a.H;
+                int side=R(size*sy);
+                if (sx<=0 || sx>=1 || sy<=0 || sy>=1 || side<18 || side>=35) native=null;
+                else
+                {
+                    // 放大圖中的一兩點定位誤差就會改變樣板尺寸，先對齊來源像素。
+                    x=R(R(x*sx)/sx);
+                    y=R(R(y*sy)/sy);
+                    size=R(side/sy);
+                }
+            }
             if (size < 18 || x < size*0.06+2 || y < 0 || x+size*3 >= a.W || y+size > a.H) return result;
-            var first = text.Read(a, x, y, size, anchor);
+            var first = ReadLine(a,native,x,y,size,anchor,0);
             if (first.Phase != CooldownPhase.Unknown) result.Add(first);
             int pad = Math.Max(2, R(3*h/RefH));
             // 每列可能稍微上下移動，先找外框再比對內部圖案，不能照選裝格子的順序猜。
@@ -92,11 +122,12 @@ namespace HD2Hotkeys
                     if (score > best) { best = score; at = j; }
                 }
                 if (at == 0) continue;
-                var value = text.Read(a, x, at, size, -1, row);
+                var value = ReadLine(a,native,x,at,size,-1,row);
                 if (value.Phase == CooldownPhase.Unknown) continue;
                 // 圖示獨立於秒數。先直接比對來源範圍，改變時才複製和重認。
                 Slot hit;
-                if (lastStatus.TryGetValue(row,out var prior) &&
+                bool gray=value.Phase==CooldownPhase.Unavailable;
+                if (lastStatus.TryGetValue(row,out var prior) && prior.Item3==gray &&
                     a.SameRegion(prior.Item1,x-pad,at-pad,size+2*pad,size+2*pad)) hit = prior.Item2;
                 else
                 {
@@ -106,9 +137,26 @@ namespace HD2Hotkeys
                     {
                         var plain = leveled = cell.Crop(0,0,cell.W,cell.H,leveled);
                         Level(plain);
-                        hit = Identify(plain, size, RowFloor, 0.58f);
+                        var normalized = Identify(plain, size, RowFloor, 0.58f);
+                        // 低對比圖示可能落在半個像素之間。原圖和調亮後都提名同一圖示，
+                        // 再以相鄰尺寸獨立確認，門檻不變。只用於灰色圖示，不能讓戰備誤亮。
+                        if (gray && hit.State==Seen.Unknown &&
+                            normalized.State==Seen.Unknown && hit.Id==normalized.Id)
+                        {
+                            for (int delta=-1; delta<=1; delta+=2)
+                            {
+                                var alt=Identify(cell,size+delta,RowFloor,0.46f);
+                                if (alt.State!=Seen.Known) alt=Identify(plain,size+delta,RowFloor,0.58f);
+                                if (alt.State==Seen.Known)
+                                {
+                                    if (alt.Id==hit.Id) normalized=alt;
+                                    break;
+                                }
+                            }
+                        }
+                        hit = normalized;
                     }
-                    lastStatus[row] = Tuple.Create(cell,hit);
+                    lastStatus[row] = Tuple.Create(cell,hit,gray);
                 }
                 if (hit.State != Seen.Known || Data.All[hit.Id].Twin) continue;
                 value.Icon = hit.Id;

@@ -52,7 +52,7 @@ namespace HD2Hotkeys
         readonly int[] common = { Data.Find(Data.Sos).Id, Data.Find(Data.Resupply).Id };
         readonly Dictionary<long, Img> tpl = new Dictionary<long, Img>();
         readonly Dictionary<int, Tuple<Img, Slot>> last = new Dictionary<int, Tuple<Img, Slot>>();
-        Img seen, anchorTemplate, anchorRegion;
+        Img seen, cardHalf, anchorTemplate, anchorRegion;
         int anchorX, anchorY;
         float anchorScore;
         public readonly List<Slot> Rows = new List<Slot>(); // 測試用：上次讀選單每一列的分數
@@ -95,13 +95,13 @@ namespace HD2Hotkeys
         {
             ForgetMatch();
             tpl.Clear();
-            anchorTemplate = inner = coarseImage = leveled = null;
+            anchorTemplate = inner = coarseImage = leveled = cardHalf = null;
             offsetX = offsetY = 0;
         }
 
         public void ForgetMatch()
         {
-            last.Clear(); lastStatus.Clear(); text.Forget(); Rows.Clear();
+            last.Clear(); lastStatus.Clear(); text.Forget(); nativeText?.Forget(); Rows.Clear();
             seen = anchorRegion = null;
         }
 
@@ -109,29 +109,32 @@ namespace HD2Hotkeys
         /// <summary>粗選：全部圖示縮一半比一次，回傳最像的 4 個 {第幾個, 大約 x, 大約 y}。</summary>
         Img inner, coarseImage, leveled;
         readonly Img.Search search = new Img.Search();
-        List<int[]> Closest(Img win, int size, int band)
+        struct Candidate
+        {
+            public int Id, X, Y;
+            public float Score;
+        }
+        readonly Candidate[] candidates = new Candidate[4];
+        int Closest(Img win, int size, int band)
         {
             var a = coarseImage = win.Half(coarseImage);
             // 只保留四名，平手照圖鑑順序，與穩定排序後取前四名一致。
-            var best = new float[4];
-            var top = new List<int[]>(4);
+            int count=0;
             for (int i = 0; i < Data.Icons; i++)
             {
                 if (i == Hide) continue;
                 var t = Tpl(i, size, band, 2);
-                if (a.W < t.W || a.H < t.H) return new List<int[]>();
-                if (top.Count == 0) search.Prepare(a, t.W, t.H);
+                if (a.W < t.W || a.H < t.H) return 0;
+                if (count == 0) search.Prepare(a, t.W, t.H);
                 float v = search.Best(t, out int x, out int y);
-                int rank = top.Count;
-                while (rank > 0 && v > best[rank-1]) rank--;
-                if (rank == 4) continue;
-                if (top.Count < 4) top.Add(new int[3]);
-                int[] next = top[top.Count-1];
-                for (int j = top.Count-1; j > rank; j--) { top[j]=top[j-1]; best[j]=best[j-1]; }
-                next[0] = i; next[1] = x*2; next[2] = y*2;
-                top[rank] = next; best[rank] = v;
+                int rank=count;
+                while (rank>0 && v>candidates[rank-1].Score) rank--;
+                if (rank==candidates.Length) continue;
+                if (count<candidates.Length) count++;
+                for (int j=count-1; j>rank; j--) candidates[j]=candidates[j-1];
+                candidates[rank]=new Candidate { Id=i, X=x*2, Y=y*2, Score=v };
             }
-            return top;
+            return count;
         }
 
         Slot Identify(Img cell, int size, float floor, float min, float sure = Sure, float margin = Margin, float oddMax = 999)
@@ -139,18 +142,26 @@ namespace HD2Hotkeys
             int band = R(size * Band), side = size - 2 * band;
             var win = inner = cell.Crop(band, band, cell.W - band, cell.H - band, inner);
             if (win.W < side || win.H < side) return default(Slot);
-            var sc = new List<Tuple<float, int>>();
-            foreach (var c in Closest(win, size, band)) // 只在各自大約位置的前後 2 點細比
+            int count=Closest(win,size,band), id=-1;
+            float a=float.NegativeInfinity, b=float.NegativeInfinity;
+            for(int i=0; i<count; i++) // 只在各自大約位置的前後 2 點細比
             {
-                int x = Math.Max(0, Math.Min(c[1], win.W - side) - 2), y = Math.Max(0, Math.Min(c[2], win.H - side) - 2);
-                sc.Add(Tuple.Create(win.Best(Tpl(c[0], size, band, 1), x, y, x + 4, y + 4, out _, out _), c[0]));
+                var c=candidates[i];
+                int x=Math.Max(0,Math.Min(c.X,win.W-side)-2), y=Math.Max(0,Math.Min(c.Y,win.H-side)-2);
+                float score=win.Best(Tpl(c.Id,size,band,1),x,y,x+4,y+4,out _,out _);
+                if (score>a) { b=a; a=score; id=c.Id; }
+                else if (score>b) b=score;
             }
-            sc.Sort((p, q) => q.Item1.CompareTo(p.Item1));
-            if (sc.Count < 2 || sc[0].Item1 < floor) return default(Slot);
-            float a = sc[0].Item1, b = sc[1].Item1;
-            int id = sc[0].Item2;
+            if (count<2 || a<floor || id<0) return default(Slot);
             if (Data.All[id].Alike.Length > 0) // 形狀一樣的（軌道精準攻擊是紅的，SEAF大炮是黃的），再細比一次。相似度有算顏色，又不受畫面亮度影響
-                id = new[] { id }.Concat(Data.All[id].Alike).OrderByDescending(j => win.Best(Tpl(j, size, band, 1), out _, out _)).First();
+            {
+                float best=win.Best(Tpl(id,size,band,1),out _,out _);
+                foreach (int j in Data.All[id].Alike)
+                {
+                    float score=win.Best(Tpl(j,size,band,1),out _,out _);
+                    if (score>best) { best=score; id=j; }
+                }
+            }
             float odd = oddMax < 999 ? new[] { size, size - 1, size + 1 }.Min(z => Oddest(win, id, z, band)) : 0; // 縮放後可能差半個點，大小都試
             return new Slot { State = a >= min && (a >= sure || a - b >= margin) && odd < (a - b >= Alone && oddMax == OwnOdd ? AloneOdd : oddMax) ? Seen.Known : Seen.Unknown, Id = id, Score = a, Odd = odd };
         }
@@ -199,9 +210,10 @@ namespace HD2Hotkeys
         {
             if (seen != null && seen.Same(a)) return true;
             int size = R(Mis[2] * h / RefH), band = R(size * Band);
-            if (a.Half().Best(Tpl(anchor, size, band, 2), out int x, out int y) < 0.5f) return false;
+            cardHalf = a.Half(cardHalf);
+            if (cardHalf.Best(Tpl(anchor, size, band, 2), out int x, out int y) < 0.5f) return false;
             bool ok = a.Best(Tpl(anchor, size, band, 1), 2 * x - 3, 2 * y - 3, 2 * x + 3, 2 * y + 3, out _, out _) >= Sure - 0.1f;
-            seen = ok ? a.Crop(0, 0, a.W, a.H) : null; // 大塊的截圖下次會被蓋掉，所以存一份複製
+            seen = ok ? a.Crop(0, 0, a.W, a.H, seen) : null; // 大塊的截圖下次會被蓋掉，所以存一份複製
             return ok;
         }
 
@@ -343,9 +355,11 @@ namespace HD2Hotkeys
                 if (n == 0 && common.Max(i => win.Best(Tpl(i, size, 0, 1), out _, out _)) < RowMin) return null; // 選單沒開
                 float best = -1;
                 int by = 0;
-                foreach (var c in Closest(win, size, 0))
+                int count=Closest(win,size,0);
+                for (int i=0;i<count;i++)
                 {
-                    float v = win.Best(Tpl(c[0], size, 0, 1), c[1] - 3, c[2] - 3, c[1] + 3, c[2] + 3, out _, out int py);
+                    var c=candidates[i];
+                    float v=win.Best(Tpl(c.Id,size,0,1),c.X-3,c.Y-3,c.X+3,c.Y+3,out _,out int py);
                     if (v > best) { best = v; by = py; }
                 }
                 if (best < RowMin) break;

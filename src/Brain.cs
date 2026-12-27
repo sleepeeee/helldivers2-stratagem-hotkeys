@@ -56,11 +56,14 @@ namespace HD2Hotkeys
         public int X, Y, Real, H;
         public View(int x, int y, int h) { X = x; Y = y; Real = h; H = h >= 1000 ? h : 1440; }
 
-        public Img Shot(Screen s, Box b)
+        public Img Shot(Screen s, Box b) => Shot(s,b,out _);
+
+        public Img Shot(Screen s, Box b, out Img native)
         {
             double k = (double)Real / H;
             int x0 = (int)Math.Round(b.X0 * k), y0 = (int)Math.Round(b.Y0 * k), x1 = (int)Math.Round(b.X1 * k), y1 = (int)Math.Round(b.Y1 * k);
             var a = s.Grab(X + x0, Y + y0, x1 - x0, y1 - y0);
+            native = k == 1 ? null : a; // 只給同幀讀取，不再截一次畫面
             return k == 1 ? a : a.CubicFrame(b.X1 - b.X0, b.Y1 - b.Y0);
         }
 
@@ -464,12 +467,12 @@ namespace HD2Hotkeys
                 if (missionAt < 0) missionAt = now;
                 if (now-missionAt >= 1500) playedMission = true;
                 var box = eye.StatusBox(v.H);
-                var image = v.Shot(scr, box);
+                var image = v.Shot(scr, box, out var native);
                 long capturedAt = NowMs;
                 if (Native.GetForegroundWindow() != hwnd) break;
                 // 小塊定位和讀取狀態之間，畫面可能已切換。重新核對同張圖中的增援。
                 if (!eye.FindMenu(image,0,0,v.H,false,out px,out py)) continue;
-                var samples = eye.ReadCooldowns(image, px, py, v.H);
+                var samples = eye.ReadCooldowns(image, px, py, v.H, native);
                 int interval = samples.Count == 0 ? 420 : 290;
                 ObserveCooldowns(samples, capturedAt);
                 if (!needRoster) { menuWas = null; return interval; }

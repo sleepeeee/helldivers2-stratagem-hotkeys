@@ -52,7 +52,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/install_test.ps1
           $r = Get-Content tests/private/install_result.txt -Encoding utf8
           if ($r -match '★' -or -not ($r -match '^結束')) { exit 1 }
-      - name: 從 1.1.2 和 1.3.0 更新並核對玩家設定
+      - name: 從 1.1.2、1.3.0 和 1.3.1 更新並核對玩家設定
         shell: pwsh
         env:
           HD2_TEST_HOST: ${{ runner.environment }}
@@ -64,6 +64,10 @@ jobs:
           Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.3.0/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old130.exe"
           if ((Get-FileHash "$env:RUNNER_TEMP/old130.exe").Hash -ne '2d598220633f4ebaa79b37d1403b489e3a24ce2a92932fcd352ac4cd12454696') { throw "1.3.0 檔案不符" }
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old130.exe" -SameTitle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.3.1/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old131.exe"
+          if ((Get-FileHash "$env:RUNNER_TEMP/old131.exe").Hash -ne 'd055a221c59dbe408178c8c576acb25aed1dabffeef92de1da4514896c4bf3b3') { throw "1.3.1 檔案不符" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old131.exe" -SameTitle
   e2e:
     name: 假遊戲視窗跑整套流程
     runs-on: windows-latest
@@ -101,7 +105,16 @@ jobs:
           {
             echo "下載下面的 \`HD2Hotkeys_Setup.exe\`，點兩下安裝。安裝步驟和注意事項看[首頁說明](https://github.com/$GITHUB_REPOSITORY#readme)。"
             echo
-            if [[ "$TAG" == "v1.3.1" ]]; then
+            if [[ "$TAG" == "v1.3.2" ]]; then
+              echo "### 讓小視窗的戰備倒數更容易讀到"
+              echo
+              echo "- 改善繁中小字的判讀。以同一張圖放大前的筆畫補讀秒數，分辨形狀接近的數字。"
+              echo "- 搜尋戰備圖示時，共用相鄰位置的亮度計算，維持原本的偵測間隔。"
+              echo "- 一樣要親手投擲。程式會核對兩次畫面，時間歸零先標示「預計就緒」。"
+              echo
+              echo "使用既有截圖、模擬遊戲視窗和 Windows 桌面測試，這版尚未在實戰中驗證投擲和幀率。看不清楚時請以遊戲為準，也能在格子上按右鍵校時。"
+              echo
+            elif [[ "$TAG" == "v1.3.1" ]]; then
               echo "### 降低戰備偵測和九格倒數的負擔"
               echo
               echo "- 保留偵測頻率。每次確認位置與文字有沒有變化，減少重複辨識和記憶體配置。"

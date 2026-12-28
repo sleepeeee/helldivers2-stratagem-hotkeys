@@ -13,7 +13,8 @@ namespace HD2Hotkeys
         readonly Dictionary<long, Img> frames = new Dictionary<long, Img>();
 
         /// <summary>所有大小都跟截圖畫布一起重用，下一次同尺寸截圖會蓋掉原圖。跨幀保留的區域要複製。</summary>
-        public unsafe Img Grab(int x, int y, int w, int h)
+        /// <summary>part：先不轉換，用到哪裡由 Img.Need 轉到哪裡。</summary>
+        public Img Grab(int x, int y, int w, int h, bool part = false)
         {
             var dc = Native.GetDC(IntPtr.Zero);
             try
@@ -31,13 +32,8 @@ namespace HD2Hotkeys
                 if (!Native.BitBlt(p[0], 0, 0, w, h, dc, x, y, 0x00CC0020)) throw new InvalidOperationException("截圖失敗");
                 Native.GdiFlush();
                 if (!frames.TryGetValue(key, out var r)) frames[key] = r = new Img(w, h);
-                byte* s = (byte*)p[2];
-                fixed (float* start = r.P)
-                {
-                    float* d = start;
-                    for (int i = r.P.Length / 3; i > 0; i--, s += 4, d += 3)
-                    { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; }
-                }
+                r.Load(p[2]);
+                if (!part) r.Need(0, 0, w, h);
                 return r;
             }
             finally { Native.ReleaseDC(IntPtr.Zero, dc); }
@@ -58,11 +54,11 @@ namespace HD2Hotkeys
 
         public Img Shot(Screen s, Box b) => Shot(s,b,out _);
 
-        public Img Shot(Screen s, Box b, out Img native)
+        public Img Shot(Screen s, Box b, out Img native, bool part = false)
         {
             double k = (double)Real / H;
             int x0 = (int)Math.Round(b.X0 * k), y0 = (int)Math.Round(b.Y0 * k), x1 = (int)Math.Round(b.X1 * k), y1 = (int)Math.Round(b.Y1 * k);
-            var a = s.Grab(X + x0, Y + y0, x1 - x0, y1 - y0);
+            var a = s.Grab(X + x0, Y + y0, x1 - x0, y1 - y0, part && k == 1);
             native = k == 1 ? null : a; // 只給同幀讀取，不再截一次畫面
             return k == 1 ? a : a.CubicFrame(b.X1 - b.X0, b.Y1 - b.Y0);
         }
@@ -132,6 +128,23 @@ namespace HD2Hotkeys
             CooldownsChanged?.Invoke();
         }
 
+        bool Settle(ref int icon)
+        {
+            int only = -1;
+            for (int k = -1; k < Data.All[icon].Alike.Length; k++)
+            {
+                int id = k < 0 ? icon : Data.All[icon].Alike[k];
+                // 固定格不是證據：格子固定放 SEAF大炮，不代表這一場有它。
+                if (!Cells.Any(c => c.Hand?.Icon == id) && (shown == null || !shown.Mission.Contains(id) &&
+                    !shown.Mine.Any(m => m.State == Seen.Known && m.Id == id))) continue;
+                if (only >= 0) return false;
+                only = id;
+            }
+            if (only < 0) return false;
+            icon = only;
+            return true;
+        }
+
         // 同一圖示可能對應不同指令。只在目前九格中有唯一對應時才更新；手動指定的格子也依戰備追蹤。
         readonly List<CooldownReading> accepted = new List<CooldownReading>(16);
         void ObserveCooldowns(List<CooldownReading> rows, long now)
@@ -139,8 +152,11 @@ namespace HD2Hotkeys
             accepted.Clear(); // 只在辨識執行緒使用，保留同一張圖裡的重複列讓 CooldownBook 排除。
             lock (gate)
             {
-                foreach (var row in rows)
+                foreach (var seen in rows)
                 {
+                    var row = seen;
+                    // 褪色後分不出來的兩個，配裝裡只有其中一個才採用。兩個都有就等顏色回來。
+                    if (row.Vague && !Settle(ref row.Icon)) continue;
                     Strat match = null;
                     foreach (var cell in Cells)
                     {
@@ -168,6 +184,10 @@ namespace HD2Hotkeys
             }
             if (Cooldowns.Observe(accepted, now)) CooldownsChanged?.Invoke();
         }
+        /// <summary>這一場認到的配裝。CardOpen：選戰備畫面正開著，而且已經連續讀到兩次一樣的。</summary>
+        public Card Shown { get { lock (gate) return shown; } }
+        volatile bool cardOpen;
+        public bool CardOpen { get => cardOpen; private set { if (value == cardOpen) return; cardOpen = value; Changed?.Invoke(); } }
         public event Action Tick; // 遊戲在最前面時，約每 5 秒一次
 
         public Brain(Engine e, Settings s)
@@ -343,7 +363,7 @@ namespace HD2Hotkeys
             eye.HudScale = HudScale;
             var scr = new Screen();
             var handles = new WaitHandle[] { stop, engine.Front };
-            int which = 0, ready = 0, lower = 0, wait;
+            int which = 0, ready = 0, lower = 0, murky = 0, wait;
             long cardAt = -100000, menuAt = -100000, lastAt = 0, tickAt = 0, closed = Gone; // closed：遊戲在最前面、卡片沒開，累計多久
             bool left = false;                                                             // 上次看到卡片後，離開過遊戲 5 秒以上
             Card was = null;
@@ -356,8 +376,8 @@ namespace HD2Hotkeys
                 if (got == WaitHandle.WaitTimeout)
                 {
                     if (Native.IsWindow(hwnd)) continue;
-                    hwnd = IntPtr.Zero; ready = 0; was = null; closed = Gone; left = false;
-                    eye.Forget(); scr.Dispose();
+                    hwnd = IntPtr.Zero; ready = 0; was = null; closed = Gone; CardOpen = left = false;
+                    eye.Forget(); scr.Dispose(); scaleSeen = false;
                     engine.GameClosed();
                     Log.Write("遊戲關了");
                     NewMatch();
@@ -410,10 +430,13 @@ namespace HD2Hotkeys
                             {
                                 if (left && shown != null && !c.Mission.SequenceEqual(shown.Mission)) NewMatch(); // 離開的時候換了任務
                                 left = false;
+                                // 任務那排的空格是半透明的，後面角色走動時會像有東西。只多出看不準的，要一直都在才算
+                                murky = c.OnlyMurkier(shown) ? murky + 1 : 0;
                                 if (c.Equal(shown)) doubt = false;
-                                else if (lower == 0 || lower >= 4) Use(c, "選戰備畫面");
+                                else if ((lower == 0 || lower >= 4) && (murky == 0 || murky >= 24)) Use(c, "選戰備畫面");
+                                CardOpen = true;
                             }
-                            else wait = 100;
+                            else { wait = 100; murky = 0; }
                             was = c;
                             int unsure = c.Mine.Count(m => m.State == Seen.Unknown);
                             Say(c.Known == 4 ? "放好了" : $"選戰備中 {c.Known + unsure}/4", unsure > 0 ? $"有 {unsure} 個看不準，先留空。點那一格可以自己選" : c.Known == 4 ? "4 個戰備都放好了" : "選好 4 個就會自動放好");
@@ -422,6 +445,7 @@ namespace HD2Hotkeys
                     else
                     {
                         was = null;
+                        CardOpen = false;
                         closed += Math.Min(step, 1000);
                         // 裝備已認齊仍要讀左上角。單列提示只能校時，配裝仍只從原有的完整選單補認。
                         bool needRoster = shown == null || doubt || !full && (shown.FromMenu || shown.Mine.Any(m => m.State == Seen.Empty));
@@ -443,6 +467,7 @@ namespace HD2Hotkeys
         }
 
         List<int> menuWas;
+        bool scaleSeen; // 這次開遊戲已經看過選單，知道介面多大。重找全部大小很花時間，之後一分鐘才找一次
         /// <summary>回傳下次確認畫面的間隔，單位為毫秒。</summary>
         int FromMenu(Screen scr, IntPtr hwnd, long now, ref long scanAt, bool needRoster)
         {
@@ -456,18 +481,19 @@ namespace HD2Hotkeys
                 if (!eye.FindMenu(v.Shot(scr,b),b.X0,b.Y0,v.H,false,out int px,out int py))
                 {
                     eye.HudScale = old;
-                    if (now-scanAt < 10000 || Native.GetForegroundWindow() != hwnd) continue;
+                    if (now-scanAt < (scaleSeen ? 60000 : 10000) || Native.GetForegroundWindow() != hwnd) continue;
                     eye.HudScale = 0;
                     b = eye.MenuBox(v.H,false);
                     if (!eye.FindMenu(v.Shot(scr,b),b.X0,b.Y0,v.H,true,out px,out py)) { eye.HudScale=old; continue; }
                 }
                 if (Native.GetForegroundWindow() != hwnd) break;
                 HudScale = eye.HudScale;
+                scaleSeen = true;
                 if (set.HudScale != HudScale) { set.HudScale = HudScale; set.Save(); }
                 if (missionAt < 0) missionAt = now;
                 if (now-missionAt >= 1500) playedMission = true;
                 var box = eye.StatusBox(v.H);
-                var image = v.Shot(scr, box, out var native);
+                var image = v.Shot(scr, box, out var native, true);
                 long capturedAt = NowMs;
                 if (Native.GetForegroundWindow() != hwnd) break;
                 // 小塊定位和讀取狀態之間，畫面可能已切換。重新核對同張圖中的增援。
@@ -489,7 +515,7 @@ namespace HD2Hotkeys
                 Use(c, "任務中的選單");
                 return interval;
             }
-            if (now-scanAt >= 10000) scanAt = now;
+            if (now-scanAt >= (scaleSeen ? 60000 : 10000)) scanAt = now;
             missionAt = -1;
             Cooldowns.Observe(null, now);
             return 550;

@@ -3,9 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Windows;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 
 namespace HD2Hotkeys
 {
@@ -22,7 +19,7 @@ namespace HD2Hotkeys
     }
 
     /// <summary>程式自帶的戰備名單和圖示。</summary>
-    public static class Data
+    public static partial class Data
     {
         public const string Reinforce = "增援", Resupply = "重新補給", Sos = "SOS信標";
         public static readonly string[] Cats = { "軌道", "飛鷹", "武器", "背包載具", "防禦", "任務" };
@@ -32,7 +29,6 @@ namespace HD2Hotkeys
         static readonly Dictionary<int, Strat> given = new Dictionary<int, Strat>();
         static readonly Dictionary<string, Strat> byName;
         static readonly byte[][] png;
-        static readonly ImageSource[] thumbs;
 
         static Data()
         {
@@ -54,7 +50,6 @@ namespace HD2Hotkeys
                 }
             byName = All.ToDictionary(s => s.Name);
             png = new byte[Icons][];
-            thumbs = new ImageSource[Icons];
             using (var b = new BinaryReader(Res("icons.bin")))
                 for (int i = 0; i < png.Length; i++) png[i] = b.ReadBytes(b.ReadInt32());
         }
@@ -88,23 +83,6 @@ namespace HD2Hotkeys
                 f.UnlockBits(d);
                 return big;
             }
-        }
-
-        /// <summary>介面用的小圖。</summary>
-        public static ImageSource Thumb(Strat s)
-        {
-            if (thumbs[s.Icon] == null)
-            {
-                var b = new BitmapImage();
-                b.BeginInit();
-                b.CacheOption = BitmapCacheOption.OnLoad;
-                b.DecodePixelWidth = 128; // 介面最大 62 點，螢幕放大到 200% 也清楚
-                b.StreamSource = new MemoryStream(png[s.Icon]);
-                b.EndInit();
-                b.Freeze();
-                thumbs[s.Icon] = b;
-            }
-            return thumbs[s.Icon];
         }
     }
 }

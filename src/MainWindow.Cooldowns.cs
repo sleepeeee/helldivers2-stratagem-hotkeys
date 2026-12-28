@@ -100,7 +100,7 @@ namespace HD2Hotkeys
             CooldownIcon.Source = Data.Thumb(target);
             CooldownError.Visibility = Visibility.Collapsed;
             var reading = brain.GetCooldown(target);
-            CooldownInput.Text = reading.Phase == CooldownPhase.Cooling && reading.Seconds > 0 ? CellView.Clock(reading.Seconds) : "";
+            CooldownInput.Text = reading.Phase == CooldownPhase.Cooling && reading.Seconds > 0 ? CooldownReading.Clock(reading.Seconds) : "";
             Draw();
             if (cooldownIndex < 0) return false;
             CooldownEditor.UpdateLayout();
@@ -190,23 +190,21 @@ namespace HD2Hotkeys
             cooldown.Children.Add(info);
         }
 
-        public static string Clock(int seconds) => (seconds / 60) + ":" + (seconds % 60).ToString("D2", CultureInfo.InvariantCulture);
-
         public void ShowCooldown(CooldownReading r, long now, bool animate)
         {
             bool changed = !cooldownDrawn || previous.Phase != r.Phase || previous.Manual != r.Manual;
             if (changed)
             {
-                string phase, color;
+                string phase = r.Label, color;
                 switch (r.Phase)
                 {
-                    case CooldownPhase.Ready: phase = "已就緒"; color = "Good"; break;
-                    case CooldownPhase.Cooling: phase = r.Manual ? "手動冷卻" : "冷卻中"; color = "Hot"; break;
-                    case CooldownPhase.Inbound: phase = "抵達中"; color = "Inbound"; break;
-                    case CooldownPhase.Busy: phase = "啟動中"; color = "Inbound"; break;
-                    case CooldownPhase.Unavailable: phase = "不可用"; color = "Warn"; break;
-                    case CooldownPhase.Expected: phase = "預計就緒"; color = "Ink"; break;
-                    default: phase = "待確認"; color = "Dim"; break;
+                    case CooldownPhase.Ready: color = "Good"; break;
+                    case CooldownPhase.Cooling: color = "Hot"; break;
+                    case CooldownPhase.Inbound: color = "Inbound"; break;
+                    case CooldownPhase.Busy: color = "Inbound"; break;
+                    case CooldownPhase.Unavailable: color = "Warn"; break;
+                    case CooldownPhase.Expected: color = "Ink"; break;
+                    default: color = "Dim"; break;
                 }
                 bool marked = r.Manual && r.Phase != CooldownPhase.Cooling;
                 phaseText.Text = phase;
@@ -215,10 +213,10 @@ namespace HD2Hotkeys
                 statusLabel = key.Text + " " + name.Text + " " + tag.Text;
                 if (Current != null) statusLabel += " " + (marked ? "手動" : "") + phase;
             }
-            bool timed = r.Phase == CooldownPhase.Cooling || r.Phase == CooldownPhase.Inbound;
+            bool timed = r.Timed;
             if (changed || previous.Seconds != r.Seconds)
             {
-                string time = timed && r.Seconds > 0 ? Clock(r.Seconds) : "";
+                string time = r.Time;
                 timeText.Text = time;
                 timeText.Visibility = time.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 AutomationProperties.SetName(this, time.Length > 0 ? statusLabel + " " + time : statusLabel);
@@ -245,9 +243,7 @@ namespace HD2Hotkeys
             StopShade();
             var mask = (ScaleTransform)shade.RenderTransform;
             bool inbound = r.Phase == CooldownPhase.Inbound;
-            double fraction = Math.Min(1, r.Fraction);
-            double cover = timed && fraction >= 0 ? (inbound ? 1 - .65 * fraction : fraction)
-                : r.Phase == CooldownPhase.Unavailable ? 1 : timed || r.Phase == CooldownPhase.Busy ? .35 : 0;
+            double cover = r.Cover;
             if (mask.ScaleY != cover) mask.ScaleY = cover;
             if (span == 0) return;
             shadeEnd = now + span;

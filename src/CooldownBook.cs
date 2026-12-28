@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace HD2Hotkeys
 {
@@ -11,6 +12,7 @@ namespace HD2Hotkeys
         public CooldownPhase Phase;
         public double Fraction;       // 剩餘深色遮罩比例。與秒數一樣，-1 代表未知。
         public bool Manual;
+        public bool Vague;            // 圖示褪色，跟同形狀的另一個戰備分不出來，要看配裝決定。
         public int NextUpdateMs;      // 距下次換秒或狀態過期的時間，0 表示等下一次觀測即可。
 
         public CooldownReading(int icon, CooldownPhase phase, int seconds = -1, double fraction = -1, bool manual = false)
@@ -20,14 +22,45 @@ namespace HD2Hotkeys
             Seconds = seconds;
             Fraction = fraction;
             Manual = manual;
+            Vague = false;
             NextUpdateMs = 0;
+        }
+
+        public bool Timed => Phase == CooldownPhase.Cooling || Phase == CooldownPhase.Inbound;
+        public string Label
+        {
+            get
+            {
+                switch (Phase)
+                {
+                    case CooldownPhase.Ready: return "已就緒";
+                    case CooldownPhase.Cooling: return Manual ? "手動冷卻" : "冷卻中";
+                    case CooldownPhase.Inbound: return "抵達中";
+                    case CooldownPhase.Busy: return "啟動中";
+                    case CooldownPhase.Unavailable: return "不可用";
+                    case CooldownPhase.Expected: return "預計就緒";
+                    default: return "待確認";
+                }
+            }
+        }
+        public string Time => Timed && Seconds > 0 ? Clock(Seconds) : "";
+        public static string Clock(int seconds) => (seconds / 60) + ":" + (seconds % 60).ToString("D2", CultureInfo.InvariantCulture);
+        /// <summary>黑色遮罩從底部蓋住圖示的比例。冷卻時往下退，抵達中往上蓋滿。</summary>
+        public double Cover
+        {
+            get
+            {
+                double left = Math.Min(1, Fraction);
+                if (Timed && left >= 0) return Phase == CooldownPhase.Inbound ? 1 - .65 * left : left;
+                return Phase == CooldownPhase.Unavailable ? 1 : Timed || Phase == CooldownPhase.Busy ? .35 : 0;
+            }
         }
     }
 
     /// <summary>每場各戰備的倒數。以戰備編號為鍵，所有時間來自同一支單調時鐘，單位為毫秒。</summary>
     public sealed class CooldownBook
     {
-        const int PairMs = 1200, FreshMs = 8000;
+        const int PairMs = 1200, FreshMs = 8000, HeldMs = 2500, BlinkMs = 6000;
         readonly object gate = new object();
         readonly Dictionary<int, Entry> entries = new Dictionary<int, Entry>();
         Dictionary<int, CooldownReading> previous = new Dictionary<int, CooldownReading>();
@@ -38,6 +71,8 @@ namespace HD2Hotkeys
         {
             public CooldownReading Value;
             public long At, Remaining;   // 存下當時剩餘的毫秒，不累加每次更新的誤差。
+            public long Ended;           // 上一次冷卻結束的時間，0 代表沒看過。
+            public bool Held;            // 就緒後拿出戰備球，還沒看到丟出去。
 
             public CooldownReading Read(long now)
             {
@@ -53,8 +88,9 @@ namespace HD2Hotkeys
                 }
                 else
                 {
-                    if (elapsed >= FreshMs) return Expired();
-                    result.NextUpdateMs = FreshMs - (int)elapsed;
+                    int fresh = Held ? HeldMs : FreshMs;
+                    if (elapsed >= fresh) return Expired();
+                    result.NextUpdateMs = fresh - (int)elapsed;
                 }
                 return result;
             }
@@ -62,7 +98,8 @@ namespace HD2Hotkeys
             CooldownReading Expired()
             {
                 // 抵達完成或一段時間沒看見禁用訊號，都不足以推論戰備可用。
-                if (Value.Phase == CooldownPhase.Ready || Value.Phase == CooldownPhase.Cooling && Remaining >= 0)
+                // 拿著球時那一列會一直在，丟出去會接著顯示抵達。直接消失就是收起來了，沒有開始冷卻。
+                if (Value.Phase == CooldownPhase.Ready || Held || Value.Phase == CooldownPhase.Cooling && Remaining >= 0)
                     return new CooldownReading(Value.Icon, CooldownPhase.Expected, 0, 0, Value.Manual);
                 return new CooldownReading(Value.Icon, CooldownPhase.Unknown);
             }
@@ -122,6 +159,9 @@ namespace HD2Hotkeys
         {
             bool known = entries.TryGetValue(row.Icon, out var old);
             var before = known ? old.Read(now) : new CooldownReading(row.Icon, CooldownPhase.Unknown);
+            long ended = !known ? 0 : old.Value.Phase == CooldownPhase.Cooling && old.Remaining >= 0 ? old.At + old.Remaining : old.Ended;
+            // 剛冷卻完，遊戲會讓圖示閃暗一兩秒。方向還在，不是真的不能用。
+            if (row.Phase == CooldownPhase.Unavailable && ended > 0 && Math.Abs(now - ended) < BlinkMs) return false;
             long remaining = -1;
             if (Timed(row.Phase) && row.Seconds >= 0)
             {
@@ -150,7 +190,9 @@ namespace HD2Hotkeys
                 if (row.Phase == CooldownPhase.Ready) { row.Seconds = 0; row.Fraction = 0; }
                 else row.Seconds = -1;
             }
-            var entry = new Entry { Value = row, At = now, Remaining = remaining };
+            var entry = new Entry { Value = row, At = now, Remaining = remaining, Ended = ended };
+            entry.Held = row.Phase == CooldownPhase.Busy && row.Fraction == 0 &&
+                (before.Phase == CooldownPhase.Ready || before.Phase == CooldownPhase.Expected || known && old.Held);
             entries[row.Icon] = entry;
             var after = entry.Read(now);
             // 相同狀態仍然續期，介面下次醒來會讀到延長的期限，不必每張圖重畫。

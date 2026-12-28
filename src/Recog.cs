@@ -67,7 +67,7 @@ namespace HD2Hotkeys
         static int R(double v) => (int)Math.Round(v);
 
         // ---------- 樣板 ----------
-        /// <summary>第 i 個圖示縮成 size、去掉外圈 band。kind：0 原色、1 相似度用、2 相似度用（一半大小）。</summary>
+        /// <summary>第 i 個圖示縮成 size、去掉外圈 band。kind：0 原色、1 相似度用、2 相似度用（一半大小）、3 相似度用（四分之一）。</summary>
         Img Tpl(int i, int size, int band, int kind, Img original = null)
         {
             long key = ((long)kind << 40) | ((long)band << 30) | ((long)size << 12) | (long)i;
@@ -78,14 +78,18 @@ namespace HD2Hotkeys
                 plain = (original ?? Data.Load(i)).Area(size, size);
                 if (band > 0) plain = plain.Crop(band, band, size - band, size - band);
             }
-            tpl[key] = t = kind == 0 ? plain : kind == 1 ? plain.Normal() : kind == 2 ? plain.Half().Normal() : plain.Half().Half().Normal();
-            return t;
+            if (kind < 2) return tpl[key] = kind == 0 ? plain : plain.Normal();
+            // 兩種縮小的一起做，原圖只縮一次。
+            var half = plain.Half();
+            long other = key ^ (1L << 40);
+            if (kind == 2 && size >= 40 && !tpl.ContainsKey(other)) tpl[other] = half.Half().Normal();
+            return tpl[key] = kind == 2 ? half.Normal() : half.Half().Normal();
         }
 
         /// <summary>先把這個畫面高度會用到的樣板做好，選戰備時就不用等。</summary>
         public void Prepare(int h)
         {
-            // 同張原圖只解碼一次，再做兩種尺寸。只保留搜尋用的半尺寸樣板。
+            // 同張原圖只解碼一次，再做兩種尺寸。只保留搜尋用的縮小樣板。
             int taskSize = R(Mis[2] * h / RefH), ownSize = R(Own[2] * h / RefH);
             for (int i = 0; i < Data.Icons; i++)
             {
@@ -129,6 +133,7 @@ namespace HD2Hotkeys
             bool pick = size >= 40;
             for (int i = 0, first = 1; pick && i < Data.Icons; i++)
             {
+                Tpl(i, size, band, 2);
                 var t = Tpl(i, size, band, 3);
                 if (quarter.W < t.W || quarter.H < t.H) { pick = false; break; }
                 if (first == 1) { first = 0; search.Prepare(quarter, t.W, t.H); }

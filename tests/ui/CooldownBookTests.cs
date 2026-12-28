@@ -114,6 +114,28 @@ public static class CooldownBookTests
                 Read(8500).Phase == Unknown && Read(8500).NextUpdateMs == 0, $"沒有時間的 {phase} 逾時不猜可用");
         }
 
+        // 拿出戰備球再收起來：不能開始冷卻，也不能一直停在啟動中。
+        var held = new CooldownReading(0, Busy, -1, 0);
+        book.Reset();
+        Frame(0, ready); Frame(300, ready);
+        Frame(600, held); Frame(900, held); Frame(1200, held);
+        check(Read(1200).Phase == Busy && Read(3699).Phase == Busy && Read(3700).Phase == Expected,
+            "就緒後拿球再收起來，不開始冷卻");
+        book.Reset();
+        Frame(0, held); Frame(300, held);
+        check(Read(2800).Phase == Busy && Read(8300).Phase == Unknown, "沒看過就緒時，球不見不猜可用");
+        book.Reset();
+        Frame(0, ready); Frame(300, ready); Frame(600, busy); Frame(900, busy);
+        check(Read(8900).Phase == Unknown, "已經落地的戰備不當成收起來");
+
+        var dim = new CooldownReading(0, Unavailable);
+        book.Reset();
+        Frame(0, Cool(1)); Frame(300, Cool(1));
+        Frame(1300, dim); Frame(1600, dim);
+        check(Read(1600).Phase == Expected, "剛冷卻完圖示閃暗，不當成不可用");
+        Frame(8000, dim); Frame(8300, dim);
+        check(Read(8300).Phase == Unavailable, "一直是暗的就顯示不可用");
+
         book.Reset();
         Frame(100, ready);
         book.SetManual(0, 5999, 300);

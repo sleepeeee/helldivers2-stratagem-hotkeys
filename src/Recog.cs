@@ -17,7 +17,7 @@ namespace HD2Hotkeys
 
     public struct Slot
     {
-        public Seen State; public int Id; public float Score, Odd; // Odd：跟樣板差最多的那一小塊，比一般小塊多差多少
+        public Seen State; public int Id; public float Score, Odd; public bool Vague; // Vague：形狀認得，但顏色褪掉，跟同形狀的另一個戰備分不出來。Odd：跟樣板差最多的那一小塊，比一般小塊多差多少
         public bool Equal(Slot o) => State == o.State && (State != Seen.Known || Id == o.Id);
     }
 
@@ -31,6 +31,10 @@ namespace HD2Hotkeys
         public int Known => Mine.Count(m => m.State == Seen.Known);
         public bool Equal(Card o) => o != null && Mine.Zip(o.Mine, (a, b) => a.Equal(b)).All(x => x)
             && Mission.SequenceEqual(o.Mission) && Unsure.SequenceEqual(o.Unsure);
+        public const string Murky = "一個看不準的戰備";
+        /// <summary>跟 o 比，只多了看不準的任務戰備，其他都一樣。</summary>
+        public bool OnlyMurkier(Card o) => o != null && Mine.Zip(o.Mine, (a, b) => a.Equal(b)).All(x => x) && Mission.SequenceEqual(o.Mission)
+            && Unsure.Count > o.Unsure.Count && Unsure.Where(u => u != Murky).SequenceEqual(o.Unsure.Where(u => u != Murky));
         public override string ToString() => string.Join("、", Mine.Select(m => m.State == Seen.Known ? Data.All[m.Id].Name : m.State == Seen.Empty ? "（空）" : "（看不準）"))
             + "｜任務：" + string.Join("、", Mission.Select(i => Data.All[i].Name).Concat(Unsure.Select(u => "？" + u)));
     }
@@ -63,7 +67,7 @@ namespace HD2Hotkeys
         static int R(double v) => (int)Math.Round(v);
 
         // ---------- 樣板 ----------
-        /// <summary>第 i 個圖示縮成 size、去掉外圈 band。kind：0 原色、1 相似度用、2 相似度用（一半大小）。</summary>
+        /// <summary>第 i 個圖示縮成 size、去掉外圈 band。kind：0 原色、1 相似度用、2 相似度用（一半大小）、3 相似度用（四分之一）。</summary>
         Img Tpl(int i, int size, int band, int kind, Img original = null)
         {
             long key = ((long)kind << 40) | ((long)band << 30) | ((long)size << 12) | (long)i;
@@ -74,14 +78,18 @@ namespace HD2Hotkeys
                 plain = (original ?? Data.Load(i)).Area(size, size);
                 if (band > 0) plain = plain.Crop(band, band, size - band, size - band);
             }
-            tpl[key] = t = kind == 0 ? plain : kind == 1 ? plain.Normal() : plain.Half().Normal();
-            return t;
+            if (kind < 2) return tpl[key] = kind == 0 ? plain : plain.Normal();
+            // 兩種縮小的一起做，原圖只縮一次。
+            var half = plain.Half();
+            long other = key ^ (1L << 40);
+            if (kind == 2 && size >= 40 && !tpl.ContainsKey(other)) tpl[other] = half.Half().Normal();
+            return tpl[key] = kind == 2 ? half.Normal() : half.Half().Normal();
         }
 
         /// <summary>先把這個畫面高度會用到的樣板做好，選戰備時就不用等。</summary>
         public void Prepare(int h)
         {
-            // 同張原圖只解碼一次，再做兩種尺寸。只保留搜尋用的半尺寸樣板。
+            // 同張原圖只解碼一次，再做兩種尺寸。只保留搜尋用的縮小樣板。
             int taskSize = R(Mis[2] * h / RefH), ownSize = R(Own[2] * h / RefH);
             for (int i = 0; i < Data.Icons; i++)
             {
@@ -95,19 +103,20 @@ namespace HD2Hotkeys
         {
             ForgetMatch();
             tpl.Clear();
-            anchorTemplate = inner = coarseImage = leveled = cardHalf = null;
+            anchorTemplate = inner = coarseImage = quarter = leveled = cardHalf = null;
             offsetX = offsetY = 0;
         }
 
         public void ForgetMatch()
         {
-            last.Clear(); lastStatus.Clear(); text.Forget(); nativeText?.Forget(); Rows.Clear();
+            last.Clear(); lastStatus.Clear(); familiar.Clear(); text.Forget(); nativeText?.Forget(); Rows.Clear();
             seen = anchorRegion = null;
         }
 
         // ---------- 認一格 ----------
         /// <summary>粗選：全部圖示縮一半比一次，回傳最像的 4 個 {第幾個, 大約 x, 大約 y}。</summary>
-        Img inner, coarseImage, leveled;
+        Img inner, coarseImage, quarter, leveled;
+        float[] rough, ranked;
         readonly Img.Search search = new Img.Search();
         struct Candidate
         {
@@ -118,11 +127,25 @@ namespace HD2Hotkeys
         int Closest(Img win, int size, int band)
         {
             var a = coarseImage = win.Half(coarseImage);
+            // 再縮一半先比一輪，只留最像的 30 個細比，不用每次都跟整本圖鑑細比。
+            quarter = a.Half(quarter);
+            if (rough == null) { rough = new float[Data.Icons]; ranked = new float[Data.Icons]; }
+            bool pick = size >= 40;
+            for (int i = 0, first = 1; pick && i < Data.Icons; i++)
+            {
+                Tpl(i, size, band, 2);
+                var t = Tpl(i, size, band, 3);
+                if (quarter.W < t.W || quarter.H < t.H) { pick = false; break; }
+                if (first == 1) { first = 0; search.Prepare(quarter, t.W, t.H); }
+                ranked[i] = rough[i] = i == Hide ? -2 : search.Best(t, out _, out _);
+            }
+            float cut = -9;
+            if (pick) { Array.Sort(ranked); cut = ranked[Data.Icons-30]; }
             // 只保留四名，平手照圖鑑順序，與穩定排序後取前四名一致。
             int count=0;
             for (int i = 0; i < Data.Icons; i++)
             {
-                if (i == Hide) continue;
+                if (i == Hide || pick && rough[i] < cut) continue;
                 var t = Tpl(i, size, band, 2);
                 if (a.W < t.W || a.H < t.H) return 0;
                 if (count == 0) search.Prepare(a, t.W, t.H);
@@ -149,8 +172,10 @@ namespace HD2Hotkeys
                 var c=candidates[i];
                 int x=Math.Max(0,Math.Min(c.X,win.W-side)-2), y=Math.Max(0,Math.Min(c.Y,win.H-side)-2);
                 float score=win.Best(Tpl(c.Id,size,band,1),x,y,x+4,y+4,out _,out _);
-                if (score>a) { b=a; a=score; id=c.Id; }
-                else if (score>b) b=score;
+                // 形狀一樣的那個不算第二名，要靠下面比顏色分
+                bool twin=id>=0 && Data.All[id].Alike.Contains(c.Id);
+                if (score>a) { if (!twin) b=a; a=score; id=c.Id; }
+                else if (score>b && !twin) b=score;
             }
             if (count<2 || a<floor || id<0) return default(Slot);
             if (Data.All[id].Alike.Length > 0) // 形狀一樣的（軌道精準攻擊是紅的，SEAF大炮是黃的），再細比一次。相似度有算顏色，又不受畫面亮度影響
@@ -164,6 +189,44 @@ namespace HD2Hotkeys
             }
             float odd = oddMax < 999 ? new[] { size, size - 1, size + 1 }.Min(z => Oddest(win, id, z, band)) : 0; // 縮放後可能差半個點，大小都試
             return new Slot { State = a >= min && (a >= sure || a - b >= margin) && odd < (a - b >= Alone && oddMax == OwnOdd ? AloneOdd : oddMax) ? Seen.Known : Seen.Unknown, Id = id, Score = a, Odd = odd };
+        }
+
+        // 最鮮豔的一成像素有多鮮豔，以及偏紅還是偏黃（0 是紅，1 是黃）。
+        readonly List<Tuple<float,float>> vivid = new List<Tuple<float,float>>();
+        void Tint(Img a, int edge, out double chroma, out double hue)
+        {
+            vivid.Clear();
+            for (int y=edge; y<a.H-edge; y++)
+                for (int x=edge; x<a.W-edge; x++)
+                {
+                    int n=(y*a.W+x)*3;
+                    float red=a.P[n], green=a.P[n+1], blue=a.P[n+2];
+                    vivid.Add(Tuple.Create(Math.Max(red,Math.Max(green,blue))-Math.Min(red,Math.Min(green,blue)),green-blue));
+                }
+            vivid.Sort((p,q)=>q.Item1.CompareTo(p.Item1));
+            int count=Math.Max(1,vivid.Count/10);
+            chroma=hue=0;
+            for (int i=0; i<count; i++) { chroma+=vivid[i].Item1/count; hue+=vivid[i].Item2/count; }
+            hue/=Math.Max(1,chroma);
+        }
+
+        // 冷卻遮罩剛蓋滿時整個圖案變灰，軌道精準攻擊和 SEAF大炮 就只剩一樣的形狀。
+        // 有顏色時直接看紅或黃，沒有顏色就標成分不出來，由配裝決定是哪一個。
+        void Color(ref Slot hit, Img cell, int size)
+        {
+            if (hit.State!=Seen.Known || Data.All[hit.Id].Alike.Length==0 || Data.All[hit.Id].Twin) return;
+            Tint(Tpl(hit.Id,size,R(size*Band),0),0,out _,out double own);
+            double other=own;
+            int pair=-1;
+            foreach (int j in Data.All[hit.Id].Alike)
+            {
+                Tint(Tpl(j,size,R(size*Band),0),0,out _,out double tone);
+                if (Math.Abs(tone-own)>.3) { pair=j; other=tone; }
+            }
+            if (pair<0) return;
+            Tint(cell,(cell.W-size)/2+R(size*Band),out double chroma,out double hue);
+            hit.Vague=chroma<60;
+            if (!hit.Vague && Math.Abs(hue-other)<Math.Abs(hue-own)) hit.Id=pair;
         }
 
         /// <summary>
@@ -247,7 +310,7 @@ namespace HD2Hotkeys
                 var s = At(Mis, k, k);
                 if (s.State == Seen.Empty) { if (k < 3) continue; break; }
                 var it = Data.All[s.Id];
-                if (s.State == Seen.Unknown) card.Unsure.Add("一個看不準的戰備");
+                if (s.State == Seen.Unknown) card.Unsure.Add(Card.Murky);
                 else if (it.Twin) card.Unsure.Add(string.Join("或", new[] { it.Name }.Concat(it.Alike.Where(j => Data.All[j].Twin).Select(j => Data.All[j].Name)).OrderBy(n => n, StringComparer.Ordinal)));
                 else if (s.Id != anchor) card.Mission.Add(s.Id);
             }
@@ -256,6 +319,7 @@ namespace HD2Hotkeys
 
         // ---------- 任務中的選單 ----------
         double offsetX, offsetY;
+        Img coarseAnchor, coarseHalf, halfTemplate;
         public Box MenuBox(int h, bool full)
         {
             double f = h / RefH, s = HudScale;
@@ -263,6 +327,17 @@ namespace HD2Hotkeys
             if (full) return new Box(0, 0, (x+(RowSize+20)*s+14)*f, h);
             return s > 0 ? new Box(Math.Max(0, x - 16) * f, Math.Max(0, y - 16) * f, (x + RowSize*s + 18) * f, (y + RowSize*s + 18) * f)
                          : new Box(0, 0, 290 * f, 360 * f);
+        }
+
+        const float CoarseMin = .5f;
+        /// <summary>縮一半的定位區裡，(x,y) 附近以外還有沒有像增援的地方。</summary>
+        bool Elsewhere(int x, int y)
+        {
+            int w = coarseHalf.W-halfTemplate.W, h = coarseHalf.H-halfTemplate.H, near = 3;
+            bool Any(int x0, int y0, int x1, int y1) =>
+                x0 <= x1 && y0 <= y1 && coarseHalf.Best(halfTemplate,x0,y0,x1,y1,out _,out _) >= CoarseMin;
+            return Any(0,0,w,y-near-1) || Any(0,y+near+1,w,h)
+                || Any(0,Math.Max(0,y-near),x-near-1,Math.Min(h,y+near)) || Any(x+near+1,Math.Max(0,y-near),w,Math.Min(h,y+near));
         }
 
         float AnchorAt(Img a, double s, double f, int ox, int oy, out int bx, out int by, bool coarse = false)
@@ -278,15 +353,31 @@ namespace HD2Hotkeys
             if (anchorTemplate == null || anchorTemplate.W != size)
             {
                 anchorTemplate = Tpl(anchor,size,0,0).Crop(0,0,size,cut).Normal();
-                anchorRegion = null;
+                anchorRegion = halfTemplate = null;
             }
             // 小塊定位與完整畫面分別檢查。搜尋區有任何變化就重新找全域最佳位置。
+            a.Need(x0, y0, x0+m+size, y0+m+cut);
             if (s != HudScale || x0+m+size > a.W || y0+m+cut > a.H)
                 return a.Best(anchorTemplate,x0,y0,x0+m,y0+m,out bx,out by);
             if (a.SameRegion(anchorRegion,x0,y0,m+size,m+cut,true))
             {
                 bx=anchorX+x0; by=anchorY+y0;
                 return anchorScore;
+            }
+            // 大部分時候選單沒開。縮一半先看，完全不像就不用細找。
+            coarseAnchor = a.Crop(x0,y0,x0+m+size,y0+m+cut,coarseAnchor);
+            coarseHalf = coarseAnchor.Half(coarseHalf);
+            if (halfTemplate == null) halfTemplate = Tpl(anchor,size,0,0).Crop(0,0,size,cut).Half().Normal();
+            // 通常還在上次的位置。它比旁邊 8 個都像，別處也沒有像的，就不用整片重找。
+            if (anchorRegion != null && anchorScore >= AnchorMin)
+            {
+                float near = a.Best(anchorTemplate,x0+anchorX-1,y0+anchorY-1,x0+anchorX+1,y0+anchorY+1,out bx,out by);
+                if (near >= AnchorMin && bx == x0+anchorX && by == y0+anchorY && !Elsewhere(anchorX/2,anchorY/2)) return near;
+            }
+            if (coarseHalf.Best(halfTemplate,out _,out _) < CoarseMin)
+            {
+                bx = x0; by = y0; anchorRegion = null;
+                return anchorScore = 0;
             }
             anchorScore = a.Best(anchorTemplate,x0,y0,x0+m,y0+m,out bx,out by);
             anchorX=bx-x0; anchorY=by-y0;
@@ -346,6 +437,7 @@ namespace HD2Hotkeys
             int size = R(RowSize * s * f), pad = Math.Max(2, R(3 * f));
             double lo = Pitch0 * s * f, hi = Pitch1 * s * f;
             var rows = new List<int>();
+            int vague = -1;
             Rows.Clear();
             for (int n = 0; n < 16; n++)
             {
@@ -364,9 +456,19 @@ namespace HD2Hotkeys
                 }
                 if (best < RowMin) break;
                 y = top + by;
-                var r = Identify(a.Crop(x - pad, y - pad, x + size + pad, y + size + pad), size, RowFloor, RowFloor, Sure, Margin, 998);
+                var cell = a.Crop(x - pad, y - pad, x + size + pad, y + size + pad);
+                var r = Identify(cell, size, RowFloor, RowFloor, Sure, Margin, 998);
+                Color(ref r, cell, size);
+                if (r.State == Seen.Known && r.Vague) vague = rows.Count;
                 Rows.Add(r);
                 rows.Add(r.State == Seen.Known ? r.Id : -1);
+            }
+            // 自己選的 4 個一定排在最後。褪色又分不出來時，下面不到 4 列就是自己選的那一個，否則是任務給的。
+            if (vague >= 0)
+            {
+                bool own = rows.Count-vague <= 4;
+                if (Data.All[rows[vague]].Mission == own)
+                    foreach (int j in Data.All[rows[vague]].Alike) if (Data.All[j].Mission != own) { rows[vague] = j; break; }
             }
             return rows.Any(i => common.Contains(i)) ? rows : null;
         }

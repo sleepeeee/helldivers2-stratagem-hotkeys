@@ -214,6 +214,61 @@ namespace HD2Hotkeys
             return sum < limit;
         }
 
+        /// <summary>這一塊跟之前認過的那一塊是不是同一個圖示：形狀幾乎一樣，顏色也沒變。只看外框裡面。</summary>
+        public unsafe bool Resembles(Img o, int x, int y, int band)
+        {
+            if (o == null || x < 0 || y < 0 || x+o.W > W || y+o.H > H) return false;
+            int n = (o.W-2*band)*(o.H-2*band);
+            double ab = 0, aa = 0, bb = 0, away = 0;
+            double* sa = stackalloc double[3], sb = stackalloc double[3];
+            for (int c = 0; c < 3; c++) sa[c] = sb[c] = 0;
+            fixed (float* pa = P, pb = o.P)
+                for (int j = band; j < o.H-band; j++)
+                {
+                    float* p = pa+((y+j)*W+x+band)*3, q = pb+(j*o.W+band)*3;
+                    float r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+                    for (int i = o.W-2*band; i > 0; i--, p += 3, q += 3)
+                        for (int c = 0; c < 3; c++)
+                        {
+                            float u = p[c], v = q[c];
+                            r0 += u*v; r1 += u*u; r2 += v*v; r3 += Math.Abs(u-v);
+                            sa[c] += u; sb[c] += v;
+                        }
+                    ab += r0; aa += r1; bb += r2; away += r3;
+                }
+            for (int c = 0; c < 3; c++) { ab -= sa[c]*sb[c]/n; aa -= sa[c]*sa[c]/n; bb -= sb[c]*sb[c]/n; }
+            return away < 12.0*3*n && aa > n*30.0 && bb > n*30.0 && ab*ab > .97*.97*aa*bb && ab > 0;
+        }
+
+        /// <summary>截圖的原始資料先不轉換，要用到哪一塊才轉。整塊都轉要一兩毫秒，實際只看圖示那一欄和有戰備的幾列。</summary>
+        internal IntPtr Raw;
+        bool[] done;
+        internal void Load(IntPtr raw)
+        {
+            Raw = raw;
+            if (done == null) done = new bool[(W+Block-1)/Block*H]; else Array.Clear(done, 0, done.Length);
+        }
+        const int Block = 64;
+        /// <summary>要讀這一塊之前先呼叫。不是截圖，或已經轉過的，什麼都不做。</summary>
+        public unsafe void Need(int x0, int y0, int x1, int y1)
+        {
+            if (Raw == IntPtr.Zero) return;
+            x0 = Math.Max(0, x0); y0 = Math.Max(0, y0); x1 = Math.Min(W, x1); y1 = Math.Min(H, y1);
+            int wide = (W+Block-1)/Block;
+            byte* from = (byte*)Raw;
+            fixed (float* start = P)
+                for (int y = y0; y < y1; y++)
+                    for (int b = x0/Block; b*Block < x1; b++)
+                    {
+                        if (done[y*wide+b]) continue;
+                        done[y*wide+b] = true;
+                        int at = y*W+b*Block;
+                        byte* s = from+at*4;
+                        float* d = start+at*3;
+                        for (int i = Math.Min(Block, W-b*Block); i > 0; i--, s += 4, d += 3) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; }
+                    }
+        }
+
         /// <summary>每個顏色各自減掉平均，再把長度變成 1。兩張這樣的圖相乘就是相似度（-1~1）。</summary>
         public Img Normal()
         {

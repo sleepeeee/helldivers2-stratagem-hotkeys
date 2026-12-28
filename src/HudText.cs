@@ -19,6 +19,8 @@ namespace HD2Hotkeys
             public int Size, Seconds;
             public string Word;
             public int LabelIndex=-1, DX, DY;
+            public int ZhLabel=-1;       // 上次認到的繁中文字，和它的位置
+            public double TimeX=double.NaN, TimeY;
             public bool KnownTime;
         }
         readonly Line[] lines = new Line[16];
@@ -32,7 +34,8 @@ namespace HD2Hotkeys
         static readonly double[][] softDigits;
         static readonly double[] softDiagonals;
         static readonly string[] labels;
-        static readonly double[][] references, zh;
+        static readonly double[][] references, zh, zhDigits;
+        static readonly string[] zhLabels = { "ZhCooldown", "ZhInbound", "ZhReady", "ZhActivating", "ZhImpact" };
         readonly double[] scores = new double[Math.Max(labels.Length,10)];
         bool small;
 
@@ -55,7 +58,8 @@ namespace HD2Hotkeys
             softDiagonals = softDigits.Select(Diagonal).ToArray();
             labels = samples.Keys.Where(k => k.Length > 1 && !k.StartsWith("Zh",StringComparison.Ordinal)).ToArray();
             references = labels.Select(k=>samples[k]).ToArray();
-            zh = new[] { samples["ZhCooldown"], samples["ZhInbound"] };
+            zh = zhLabels.Select(k => samples[k]).ToArray();
+            zhDigits = Enumerable.Range(0, 10).Select(i => samples["Zh"+i]).ToArray();
         }
 
         // 字高很小時，一個螢幕像素會混到相鄰筆畫。以相同的低通濾波處理參照數字。
@@ -104,7 +108,7 @@ namespace HD2Hotkeys
         {
             strip = line.Pixels;
             peak = line.Peaks;
-            if (line.Size != size) { line.Size = size; line.Word = null; line.KnownTime = false; line.Source = null; line.LabelIndex=-1; }
+            if (line.Size != size) { line.Size = size; line.Word = null; line.KnownTime = false; line.Source = null; line.LabelIndex=line.ZhLabel=-1; line.TimeX=double.NaN; }
             double scale = size / 57.0;
             bool direct = size == 57 && x >= 0 && y >= 0 && x+W < image.W && y+29+H < image.H;
             // 只快取原尺寸及較小的字帶，包含右、下插值鄰點。畫面缺邊時重新讀，避免裁切後沿用前一幀。
@@ -246,7 +250,18 @@ namespace HD2Hotkeys
                     if (scores[hint]>=.87 && scores[hint]-other>=.20) return labels[hint];
                 }
             }
-            line.LabelIndex=-1;
+            if (line.ZhLabel>=0)
+            {
+                double norm=Project(135+line.DX,15+line.DY,93.9,22,24,7);
+                if (norm>0)
+                {
+                    Compare(zh,norm);
+                    double other=0;
+                    for(int i=0;i<zh.Length;i++) if (i!=line.ZhLabel) other=Math.Max(other,scores[i]);
+                    if (scores[line.ZhLabel]>(line.ZhLabel>1 ? .70 : .55) && scores[line.ZhLabel]-other>.10) return zhLabels[line.ZhLabel];
+                }
+            }
+            line.LabelIndex=line.ZhLabel=-1;
             double best = 0.63;
             string label = "";
             for (int dx = -4; dx <= 4; dx++)
@@ -267,6 +282,7 @@ namespace HD2Hotkeys
                 }
             if (label.Length > 0) return label;
             // 繁中「冷卻時間」和「抵達時間」寬度相同。看完整四字，不能只靠最後兩字。
+            // 較短的「就緒」「啟動中」「著陸」右邊是空的，也用同樣寬度比，數字才不會被切一半去湊。
             double margin = 0;
             best = .52;
             for (int dx = -5; dx <= 5; dx++)
@@ -275,15 +291,18 @@ namespace HD2Hotkeys
                     double norm = Project(135+dx, 15+dy, 93.9, 22, 24, 7);
                     if (norm == 0) continue;
                     Compare(zh,norm);
-                    double c=scores[0], t=scores[1];
-                    if (Math.Max(c,t) > best)
-                    {
-                        best = Math.Max(c,t);
-                        margin = Math.Abs(c-t);
-                        label = c>t ? "ZhCooldown" : "ZhInbound";
-                    }
+                    int top = 0;
+                    for (int i = 1; i < zh.Length; i++) if (scores[i] > scores[top]) top = i;
+                    if (scores[top] <= best || top > 1 && scores[top] < .70) continue;
+                    best = scores[top];
+                    label = zhLabels[top];
+                    line.ZhLabel=top; line.DX=dx; line.DY=dy;
+                    margin = 1;
+                    for (int i = 0; i < zh.Length; i++) if (i != top) margin = Math.Min(margin, best-scores[i]);
                 }
-            return margin > .075 ? label : "";
+            if (margin > .075) return label;
+            line.ZhLabel=-1;
+            return "";
         }
 
         // 小字的筆畫只剩一兩個像素。比較左右兩側的明暗在上下半部如何變化，
@@ -330,6 +349,67 @@ namespace HD2Hotkeys
 
         static readonly int[] offset = { -22, -9, 9, 22 };
         static readonly double[] scales = { 1, 0.95, 1.05, 1.1, 1.15, 1.2, 1.225 };
+        // 繁中介面的數字格比英文寬，每一位的位置固定。整組對齊同一個偏移，不讓單一位自己移去湊別的數字。
+        static readonly double[] zhOffset = { -25.75, -10.75, 10.75, 25.75 };
+        // 在一個位置讀四位數。margin 是最難分的那一位贏第二名多少。讀不出來回傳 -1。
+        int ReadAt(double dx, double dy, out double quality, out double margin)
+        {
+            int total = 0, n = 0;
+            quality = 0; margin = 1;
+            foreach (double off in zhOffset)
+            {
+                double norm = Project(239.75+dx+off, 14.75+dy, 15, 21, 9, 12);
+                if (norm == 0) return -1;
+                Compare(zhDigits, norm);
+                int d = 0;
+                for (int i = 1; i < 10; i++) if (scores[i] > scores[d]) d = i;
+                double next = 0;
+                for (int i = 0; i < 10; i++) if (i != d) next = Math.Max(next, scores[i]);
+                if (scores[d] < ZhMin || n == 2 && d > 5) return -1;
+                margin = Math.Min(margin, scores[d]-next);
+                total = (n == 2 ? total*6 : total*10) + d;
+                quality += scores[d];
+                n++;
+            }
+            return total;
+        }
+
+        int ReadTranslated(Line line)
+        {
+            int winner = -1;
+            double high = 0, second = 0;
+            // 位置不會動。上次的位置讀得很清楚就不用再找。
+            if (!double.IsNaN(line.TimeX))
+            {
+                int again = ReadAt(line.TimeX, line.TimeY, out double sure, out double apart);
+                if (again >= 0 && sure >= 3.7 && apart >= .06) return again;
+            }
+            seen.Clear();
+            // 圖示邊長取整數後，小視窗的比例最多差 2%，離圖示遠的數字會偏得比較多。
+            double reach = small ? 6 : 3, top = 0;
+            for (double dx = -reach; dx <= reach; dx += .75)
+                for (double dy = -3; dy <= 3; dy += .75)
+                {
+                    int total = ReadAt(dx, dy, out double quality, out double margin);
+                    if (total < 0) continue;
+                    if (quality > top) { top = quality; line.TimeX = dx; line.TimeY = dy; }
+                    seen.TryGetValue(total, out var best);
+                    seen[total] = (Math.Max(best.Quality, quality), Math.Max(best.Margin, margin));
+                }
+            // 每種讀法只要在某個位置能把四位數都分清楚，就算候選。候選之間比對得最準的那一次。
+            // 只看分得清的位置會把 6 看成 8，只看對得準的位置會把 3 看成 8。
+            foreach (var read in seen)
+            {
+                if (read.Value.Margin < ZhMargin) continue;
+                if (read.Value.Quality > high) { second = high; high = read.Value.Quality; winner = read.Key; }
+                else second = Math.Max(second, read.Value.Quality);
+            }
+            // 換秒時新舊兩個字會疊在一起，看起來像第三個數字。真的讀清楚都在 3.8 上下，不夠清楚就等下一張。
+            return high >= 3.5 && high-second > .04 ? winner : -1;
+        }
+        readonly Dictionary<int,(double Quality, double Margin)> seen = new Dictionary<int,(double, double)>();
+        const double ZhMin = .75, ZhMargin = .03;
+
         // 冒號左右都要有兩位，而且秒的十位不能大於 5。相近的兩種讀法不猜。
         int ReadClock(bool translated)
         {
@@ -429,12 +509,19 @@ namespace HD2Hotkeys
             string word = onlyArrows ? "" : line.Word ?? (line.Word = Word(line));
             if (!onlyArrows && !line.KnownTime)
             {
-                line.Seconds = ReadClock(word == "ZhCooldown" || word == "ZhInbound");
+                bool translated = word == "ZhCooldown" || word == "ZhInbound";
+                // 就緒、啟動中、著陸這三種沒有秒數。縮得很小的字仍用模糊化的筆畫比對。
+                line.Seconds = translated && size >= 24 ? ReadTranslated(line)
+                    : word.StartsWith("Zh",StringComparison.Ordinal) && !translated ? -1 : ReadClock(translated);
                 line.KnownTime = true;
             }
             int seconds = onlyArrows ? -1 : line.Seconds;
             if (word == "ZhCooldown") word = "Cooldown";
             if (word == "ZhInbound") word = "Inbound";
+            if (word == "ZhReady") word = "Ready";
+            if (word == "ZhActivating") word = "Activating";
+            if (word == "ZhImpact") word = "Impact";
+            if (seconds == 0 && word == "Cooldown") return new CooldownReading(id, CooldownPhase.Cooling, 0, 0);
             if (seconds >= 0)
             {
                 bool inbound = word == "Inbound" || word != "Cooldown" && top > bottom;
@@ -448,12 +535,15 @@ namespace HD2Hotkeys
             if (word == "Cooldown") return new CooldownReading(id, CooldownPhase.Cooling, -1, fill > 0.02 ? fill : -1);
             if (word == "Inbound") return new CooldownReading(id, CooldownPhase.Inbound);
             if (word == "Unavailable" || word == "Super") return new CooldownReading(id, CooldownPhase.Unavailable);
-            if (word == "Activating" || word == "Impact") return new CooldownReading(id, CooldownPhase.Busy);
+            // 遮罩比例 0 代表球還在手上，跟已經落地的「著陸」分開。
+            if (word == "Activating") return new CooldownReading(id, CooldownPhase.Busy, -1, white == 0 ? 0 : -1);
+            if (word == "Impact") return new CooldownReading(id, CooldownPhase.Busy);
             if (word == "Ready" && white == 0) return new CooldownReading(id, CooldownPhase.Ready);
             // 看得到完整的方向箭頭才判可用。暗掉、被遮住的圖示不因箭頭仍在就亮綠燈。
             if (arrows >= 3 && white == 0)
             {
-                float frame = Pixel(image, x+size*0.025, y+size*0.28);
+                float frame = 0;
+                for (int j = 0; j < 4; j++) frame = Math.Max(frame, Pixel(image, x+size*0.025, y+size*(0.28+j*0.03))); // 外框可能是虛線
                 float brightest = 0;
                 for (int j = size/7; j < size*6/7; j+=2)
                     for (int i = size/7; i < size*6/7; i+=2)

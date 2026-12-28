@@ -86,6 +86,42 @@ namespace HD2Hotkeys
             return raw;
         }
 
+        readonly List<int> found = new List<int>();
+        double[] frames = new double[0];
+        void FindRows(Img a, int x, int y, int size)
+        {
+            found.Clear();
+            int first = y+size, last = a.H-size, count = last-first+1;
+            if (count <= 0) return;
+            if (frames.Length < count) frames = new double[count];
+            for (int j = 0; j < count; j++) frames[j] = Frame(a, x, first+j, size);
+            int gap = R(size*.95);
+            while (found.Count < 15)
+            {
+                int at = 0;
+                for (int j = 1; j < count; j++) if (frames[j] > frames[at]) at = j;
+                if (frames[at] <= 17) break;
+                found.Add(first+at);
+                for (int j = Math.Max(0,at-gap); j < Math.Min(count,at+gap); j++) frames[j] = 0;
+            }
+            found.Sort();
+            // 軌道彩紙秀這類圖示的外框是虛線，量不到整條邊。上下兩列都在、中間剛好空一列時，那一列也讀。
+            for (int n = found.Count-1; n >= 0 && found.Count < 15; n--)
+            {
+                int above = n == 0 ? y : found[n-1], span = found[n]-above;
+                if (span > size*2.2 && span < size*2.45) found.Insert(n, above+span/2);
+            }
+        }
+
+        // 選單開關時同一個戰備會換到別列，冷卻時也在幾種明暗之間來回。這一場認過的樣子都留著，一樣的不用重認。
+        readonly List<Tuple<Img, Slot, bool>> familiar = new List<Tuple<Img, Slot, bool>>();
+        Tuple<Img, Slot, bool> Familiar(Img a, int x, int y, int side, int band, bool gray)
+        {
+            for (int i = familiar.Count-1; i >= 0; i--)
+                if (familiar[i].Item3 == gray && familiar[i].Item1.W == side && a.Resembles(familiar[i].Item1,x,y,band)) return familiar[i];
+            return null;
+        }
+
         /// <summary>輸入左上角區域。錨點使用該區域內的座標，不含螢幕偏移。只回傳看得懂的狀態。</summary>
         public List<CooldownReading> ReadCooldowns(Img a, int x, int y, int h, Img native = null)
         {
@@ -105,33 +141,34 @@ namespace HD2Hotkeys
                 }
             }
             if (size < 18 || x < size*0.06+2 || y < 0 || x+size*3 >= a.W || y+size > a.H) return result;
+            a.Need(0, y-3, a.W, y+size+3);
             var first = ReadLine(a,native,x,y,size,anchor,0);
             if (first.Phase != CooldownPhase.Unknown) result.Add(first);
             int pad = Math.Max(2, R(3*h/RefH));
-            // 每列可能稍微上下移動，先找外框再比對內部圖案，不能照選裝格子的順序猜。
-            for (int row = 1; row < 16; row++)
+            // 每列高度會隨名稱長短改變，收起選單時中間也會空好幾列。照固定間距找會越往下偏越多，
+            // 所以整欄都找外框，由最清楚的開始留，重疊的不要。
+            a.Need(x-size/10-4, y, x+size+4, a.H);
+            FindRows(a, x, y, size);
+            for (int n = 0; n < found.Count; n++)
             {
-                int middle = y+R(size*1.216*row);
-                int lower = middle-R(size*0.37), upper = Math.Min(a.H-size, middle+R(size*0.37));
-                if (lower > upper) break;
-                int at = 0;
-                double best = 17;
-                for (int j = lower; j <= upper; j++)
-                {
-                    double score = Frame(a, x, j, size) - Math.Abs(middle-j)*0.05;
-                    if (score > best) { best = score; at = j; }
-                }
-                if (at == 0) continue;
+                int at = found[n], row = n+1;
+                a.Need(0, at-size/4, a.W, at+size+size/4);
                 var value = ReadLine(a,native,x,at,size,-1,row);
                 if (value.Phase == CooldownPhase.Unknown) continue;
                 // 圖示獨立於秒數。先直接比對來源範圍，改變時才複製和重認。
                 Slot hit;
                 bool gray=value.Phase==CooldownPhase.Unavailable;
                 if (lastStatus.TryGetValue(row,out var prior) && prior.Item3==gray &&
-                    a.SameRegion(prior.Item1,x-pad,at-pad,size+2*pad,size+2*pad)) hit = prior.Item2;
+                    (a.SameRegion(prior.Item1,x-pad,at-pad,size+2*pad,size+2*pad) ||
+                    prior.Item2.State==Seen.Known && a.Resembles(prior.Item1,x-pad,at-pad,pad+R(size*Band)))) hit = prior.Item2;
+                else if (Familiar(a,x-pad,at-pad,size+2*pad,pad+R(size*Band),gray) is Tuple<Img, Slot, bool> old)
+                {
+                    lastStatus[row] = old;
+                    hit = old.Item2;
+                }
                 else
                 {
-                    var cell = a.Crop(x-pad, at-pad, x+size+pad, at+size+pad, prior?.Item1);
+                    var cell = a.Crop(x-pad, at-pad, x+size+pad, at+size+pad);
                     hit = Identify(cell, size, RowFloor, 0.46f);
                     if (hit.State != Seen.Known)
                     {
@@ -156,10 +193,17 @@ namespace HD2Hotkeys
                         }
                         hit = normalized;
                     }
+                    Color(ref hit, cell, size);
                     lastStatus[row] = Tuple.Create(cell,hit,gray);
+                    if (hit.State == Seen.Known)
+                    {
+                        if (familiar.Count == 48) familiar.RemoveAt(0);
+                        familiar.Add(lastStatus[row]);
+                    }
                 }
                 if (hit.State != Seen.Known || Data.All[hit.Id].Twin) continue;
                 value.Icon = hit.Id;
+                value.Vague = hit.Vague;
                 result.Add(value);
             }
             return result;

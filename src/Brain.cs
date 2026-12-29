@@ -147,7 +147,7 @@ namespace HD2Hotkeys
 
         // 同一圖示可能對應不同指令。只在目前九格中有唯一對應時才更新；手動指定的格子也依戰備追蹤。
         readonly List<CooldownReading> accepted = new List<CooldownReading>(16);
-        void ObserveCooldowns(List<CooldownReading> rows, long now)
+        bool ObserveCooldowns(List<CooldownReading> rows, long now)
         {
             accepted.Clear(); // 只在辨識執行緒使用，保留同一張圖裡的重複列讓 CooldownBook 排除。
             lock (gate)
@@ -182,7 +182,9 @@ namespace HD2Hotkeys
                     accepted.Add(value);
                 }
             }
-            if (Cooldowns.Observe(accepted, now)) CooldownsChanged?.Invoke();
+            bool changed = Cooldowns.Observe(accepted, now);
+            if (changed) CooldownsChanged?.Invoke();
+            return changed;
         }
         /// <summary>這一場認到的配裝。CardOpen：選戰備畫面正開著，而且已經連續讀到兩次一樣的。</summary>
         public Card Shown { get { lock (gate) return shown; } }
@@ -195,7 +197,7 @@ namespace HD2Hotkeys
             engine = e; set = s; HudScale = s.HudScale;
             Cells = s.Cells.Select(c => new Cell { On = Combo.Load(c.On), Fixed = Data.Find(c.Fixed) }).ToArray();
             Push();
-            thread = new Thread(Loop) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "watch" };
+            thread = new Thread(Loop, 256 << 10) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "watch" };
             thread.Start();
         }
 
@@ -364,6 +366,7 @@ namespace HD2Hotkeys
             var scr = new Screen();
             var handles = new WaitHandle[] { stop, engine.Front };
             int which = 0, ready = 0, lower = 0, murky = 0, wait;
+            bool tidy = true;
             long cardAt = -100000, menuAt = -100000, lastAt = 0, tickAt = 0, closed = Gone; // closed：遊戲在最前面、卡片沒開，累計多久
             bool left = false;                                                             // 上次看到卡片後，離開過遊戲 5 秒以上
             Card was = null;
@@ -401,11 +404,12 @@ namespace HD2Hotkeys
                         eye.Forget();
                         ready = views[which].H;
                         eye.Prepare(ready);
-                        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce; // 做樣板用掉的記憶體還給 Windows
-                        GC.Collect();
+                        Native.GiveBack();
                     }
                     bool open = false;
-                    for (int n = 0; n < views.Count && !open; n++)
+                    // 任務選單和選戰備畫面不會同時出現。選單開著時不看卡片。
+                    bool mission = missionAt >= 0;
+                    for (int n = 0; n < views.Count && !open && !mission; n++)
                     {
                         int i = (which + n) % views.Count;
                         open = eye.CardOpen(views[i].Shot(scr, Recog.AnchorBox(views[i].H)), views[i].H);
@@ -447,6 +451,8 @@ namespace HD2Hotkeys
                         was = null;
                         CardOpen = false;
                         closed += Math.Min(step, 1000);
+                        if (closed < 20000) tidy = false;
+                        else if (!tidy && ready != 0) { tidy = true; if (missionAt < 0) Native.GiveBack(); } // 已經出發，選戰備時的暫存用不到了
                         // 裝備已認齊仍要讀左上角。單列提示只能校時，配裝仍只從原有的完整選單補認。
                         bool needRoster = shown == null || doubt || !full && (shown.FromMenu || shown.Mine.Any(m => m.State == Seen.Empty));
                         if (now - cardAt > 450 && Native.GetForegroundWindow() == hwnd)
@@ -467,6 +473,7 @@ namespace HD2Hotkeys
         }
 
         List<int> menuWas;
+        int calm, rowsWas;
         bool scaleSeen; // 這次開遊戲已經看過選單，知道介面多大。重找全部大小很花時間，之後一分鐘才找一次
         /// <summary>回傳下次確認畫面的間隔，單位為毫秒。</summary>
         int FromMenu(Screen scr, IntPtr hwnd, long now, ref long scanAt, bool needRoster)
@@ -475,16 +482,30 @@ namespace HD2Hotkeys
             {
                 if (Native.GetForegroundWindow() != hwnd) break;
                 double old = eye.HudScale;
-                // 每次先找上次的位置。只在找不到時重新量縮放與邊界，避免固定週期漏讀。
-                if (old == 0) eye.HudScale = 1;
-                var b = eye.MenuBox(v.H, false);
-                if (!eye.FindMenu(v.Shot(scr,b),b.X0,b.Y0,v.H,false,out int px,out int py))
+                Img image = null, native = null;
+                long capturedAt = 0;
+                int px = 0, py = 0;
+                // 上次選單就開著：直接截整塊，在同一張圖裡找增援和讀狀態，不必先截一小塊再截一次。
+                bool stay = missionAt >= 0 && old > 0 && Status();
+                bool Status()
                 {
-                    eye.HudScale = old;
-                    if (now-scanAt < (scaleSeen ? 60000 : 10000) || Native.GetForegroundWindow() != hwnd) continue;
-                    eye.HudScale = 0;
-                    b = eye.MenuBox(v.H,false);
-                    if (!eye.FindMenu(v.Shot(scr,b),b.X0,b.Y0,v.H,true,out px,out py)) { eye.HudScale=old; continue; }
+                    image = v.Shot(scr, eye.StatusBox(v.H), out native, true);
+                    capturedAt = NowMs;
+                    return eye.FindMenu(image,0,0,v.H,false,out px,out py);
+                }
+                if (!stay)
+                {
+                    // 每次先找上次的位置。只在找不到時重新量縮放與邊界，避免固定週期漏讀。
+                    if (old == 0) eye.HudScale = 1;
+                    var b = eye.MenuBox(v.H, false);
+                    if (!eye.FindMenu(v.Shot(scr,b),b.X0,b.Y0,v.H,false,out _,out _))
+                    {
+                        eye.HudScale = old;
+                        if (now-scanAt < (scaleSeen ? 60000 : 10000) || Native.GetForegroundWindow() != hwnd) continue;
+                        eye.HudScale = 0;
+                        b = eye.MenuBox(v.H,false);
+                        if (!eye.FindMenu(v.Shot(scr,b),b.X0,b.Y0,v.H,true,out _,out _)) { eye.HudScale=old; continue; }
+                    }
                 }
                 if (Native.GetForegroundWindow() != hwnd) break;
                 HudScale = eye.HudScale;
@@ -492,19 +513,17 @@ namespace HD2Hotkeys
                 if (set.HudScale != HudScale) { set.HudScale = HudScale; set.Save(); }
                 if (missionAt < 0) missionAt = now;
                 if (now-missionAt >= 1500) playedMission = true;
-                var box = eye.StatusBox(v.H);
-                var image = v.Shot(scr, box, out var native, true);
-                long capturedAt = NowMs;
-                if (Native.GetForegroundWindow() != hwnd) break;
                 // 小塊定位和讀取狀態之間，畫面可能已切換。重新核對同張圖中的增援。
-                if (!eye.FindMenu(image,0,0,v.H,false,out px,out py)) continue;
+                if (!stay && !Status()) continue;
                 var samples = eye.ReadCooldowns(image, px, py, v.H, native);
-                int interval = samples.Count == 0 ? 420 : 290;
-                ObserveCooldowns(samples, capturedAt);
+                // 列數沒變、倒數也跟算的一樣，連續幾次後就看慢一點。有任何變化馬上恢復。
+                calm = ObserveCooldowns(samples, capturedAt) || samples.Count != rowsWas ? 0 : calm+1;
+                rowsWas = samples.Count;
+                int interval = samples.Count == 0 || calm >= 6 ? 420 : 290;
                 if (!needRoster) { menuWas = null; return interval; }
                 if (Native.GetForegroundWindow() != hwnd) break;
-                b = eye.MenuBox(v.H, true);
-                var rows = eye.ReadMenu(v.Shot(scr, b), 0, 0, v.H);
+                var whole = eye.MenuBox(v.H, true);
+                var rows = eye.ReadMenu(v.Shot(scr, whole), 0, 0, v.H);
                 if (rows == null) { menuWas = null; return interval; }
                 if (menuWas == null || !menuWas.SequenceEqual(rows)) { menuWas = rows; return 150; }
                 menuWas = null;
@@ -516,9 +535,10 @@ namespace HD2Hotkeys
                 return interval;
             }
             if (now-scanAt >= (scaleSeen ? 60000 : 10000)) scanAt = now;
+            bool closing = missionAt >= 0;
             missionAt = -1;
             Cooldowns.Observe(null, now);
-            return 550;
+            return closing ? 60 : 550; // 選單剛收起來，馬上再看一次是不是到了選戰備畫面
         }
 
         /// <summary>

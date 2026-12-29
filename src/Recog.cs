@@ -68,6 +68,7 @@ namespace HD2Hotkeys
 
         // ---------- 樣板 ----------
         /// <summary>第 i 個圖示縮成 size、去掉外圈 band。kind：0 原色、1 相似度用、2 相似度用（一半大小）、3 相似度用（四分之一）。</summary>
+        Img whole, cut, halved; // 做樣板的中間圖，重複用同一塊
         Img Tpl(int i, int size, int band, int kind, Img original = null)
         {
             long key = ((long)kind << 40) | ((long)band << 30) | ((long)size << 12) | (long)i;
@@ -75,12 +76,14 @@ namespace HD2Hotkeys
             if (tpl.Count > 1500) tpl.Clear();
             if (!tpl.TryGetValue(key & ((1L << 40)-1), out var plain))
             {
-                plain = (original ?? Data.Load(i)).Area(size, size);
-                if (band > 0) plain = plain.Crop(band, band, size - band, size - band);
+                plain = (original ?? Data.Load(i)).Area(size, size, kind == 0 && band == 0 ? null : whole);
+                if (kind != 0 || band != 0) whole = plain;
+                if (band > 0) plain = plain.Crop(band, band, size - band, size - band, kind == 0 ? null : cut);
+                if (kind != 0 && band > 0) cut = plain;
             }
             if (kind < 2) return tpl[key] = kind == 0 ? plain : plain.Normal();
             // 兩種縮小的一起做，原圖只縮一次。
-            var half = plain.Half();
+            var half = halved = plain.Half(halved);
             long other = key ^ (1L << 40);
             if (kind == 2 && size >= 40 && !tpl.ContainsKey(other)) tpl[other] = half.Half().Normal();
             return tpl[key] = kind == 2 ? half.Normal() : half.Half().Normal();
@@ -103,6 +106,7 @@ namespace HD2Hotkeys
         {
             ForgetMatch();
             tpl.Clear();
+            whole = cut = halved = null;
             anchorTemplate = inner = coarseImage = quarter = leveled = cardHalf = null;
             offsetX = offsetY = 0;
         }

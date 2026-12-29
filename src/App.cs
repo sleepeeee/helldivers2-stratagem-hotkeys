@@ -94,6 +94,9 @@ namespace HD2Hotkeys
                 Tell("絕地自動戰備快捷鍵", engine.Paused ? "快捷鍵已暫停，回到遊戲按 F10 繼續。" : "已恢復快捷鍵。");
             }));
             Settings_ = set;
+            var done = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(4) };
+            done.Tick += (o, e) => { done.Stop(); Native.GiveBack(); }; // 開好了，只用一次的還回去
+            done.Start();
             int code = Run();
             r1.Unregister(null); r2.Unregister(null);
             icon.Visible = false;

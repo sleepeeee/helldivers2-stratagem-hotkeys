@@ -27,8 +27,9 @@ namespace HD2Hotkeys
                 int v = (int)(a.P[n]+a.P[n+1]+a.P[n+2])/3;
                 lo = Math.Min(lo, v);
                 hi = Math.Max(hi, v);
+                if (lo < 65 || hi-lo >= 48) return 0; // 大部分的列第一兩點就不是外框
             }
-            return lo >= 65 && hi-lo < 48 ? lo : 0;
+            return lo;
         }
 
         static double Frame(Img a, int x, int y, int s)
@@ -119,6 +120,8 @@ namespace HD2Hotkeys
         {
             for (int i = familiar.Count-1; i >= 0; i--)
                 if (familiar[i].Item3 == gray && familiar[i].Item1.W == side && a.Resembles(familiar[i].Item1,x,y,band)) return familiar[i];
+            for (int i = familiar.Count-1; i >= 0; i--)
+                if (familiar[i].Item3 == gray && familiar[i].Item1.W == side && Data.All[familiar[i].Item2.Id].Alike.Length==0 && a.Swept(familiar[i].Item1,x,y,band)) return familiar[i];
             return null;
         }
 
@@ -160,7 +163,8 @@ namespace HD2Hotkeys
                 bool gray=value.Phase==CooldownPhase.Unavailable;
                 if (lastStatus.TryGetValue(row,out var prior) && prior.Item3==gray &&
                     (a.SameRegion(prior.Item1,x-pad,at-pad,size+2*pad,size+2*pad) ||
-                    prior.Item2.State==Seen.Known && a.Resembles(prior.Item1,x-pad,at-pad,pad+R(size*Band)))) hit = prior.Item2;
+                    prior.Item2.State==Seen.Known && (a.Resembles(prior.Item1,x-pad,at-pad,pad+R(size*Band)) ||
+                    Data.All[prior.Item2.Id].Alike.Length==0 && a.Swept(prior.Item1,x-pad,at-pad,pad+R(size*Band))))) hit = prior.Item2;
                 else if (Familiar(a,x-pad,at-pad,size+2*pad,pad+R(size*Band),gray) is Tuple<Img, Slot, bool> old)
                 {
                     lastStatus[row] = old;

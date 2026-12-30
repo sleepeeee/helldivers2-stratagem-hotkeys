@@ -100,6 +100,22 @@ namespace HD2Hotkeys
 
         public static int Clamp(int v, int a, int b) => Math.Max(a, Math.Min(b, v));
 
+#if EYE
+        // 自己用的版本只需要記住介面多大。不載入讀寫 JSON 的那一大套，開得快、也省記憶體。
+        static string Size => Path.Combine(Dir, "介面大小.txt");
+        public static Settings Load()
+        {
+            var s = new Settings { Cells = Fresh() };
+            try { if (File.Exists(Size) && double.TryParse(File.ReadAllText(Size), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) && v >= .5 && v <= 2) s.HudScale = v; }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Log.Write("介面大小讀不到：" + e.Message); }
+            return s;
+        }
+        public bool Save()
+        {
+            try { Directory.CreateDirectory(Dir); File.WriteAllText(Size, HudScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture)); return true; }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Log.Write("介面大小存不起來：" + e.Message); return false; }
+        }
+#else
         /// <summary>讀設定。檔案壞了就用上一份備份，都壞了才從頭開始。</summary>
         public static Settings Load()
         {
@@ -138,6 +154,8 @@ namespace HD2Hotkeys
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is SerializationException)
             { Log.Write("設定存不起來：" + e.Message); return false; }
         }
+
+#endif
 
         public Plan ToPlan() => new Plan { Menu = Keys.Menu, Hold = Keys.Hold, Dirs = Keys.Dirs.ToArray(), MenuDown = MenuDown, MenuWait = MenuWait, KeyDown = KeyDown, KeyGap = KeyGap };
     }

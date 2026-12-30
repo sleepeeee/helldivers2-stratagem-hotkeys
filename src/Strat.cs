@@ -28,7 +28,8 @@ namespace HD2Hotkeys
         public static readonly int Icons;
         static readonly Dictionary<int, Strat> given = new Dictionary<int, Strat>();
         static readonly Dictionary<string, Strat> byName;
-        static readonly byte[][] png;
+        static readonly Stream png;   // 直接讀程式檔裡的圖，不另外複製一份到記憶體
+        static readonly long[] at;
 
         static Data()
         {
@@ -49,9 +50,15 @@ namespace HD2Hotkeys
                     if (f[3] == "1") given[b.Id] = v;
                 }
             byName = All.ToDictionary(s => s.Name);
-            png = new byte[Icons][];
-            using (var b = new BinaryReader(Res("icons.bin")))
-                for (int i = 0; i < png.Length; i++) png[i] = b.ReadBytes(b.ReadInt32());
+            png = Res("icons.bin");
+            at = new long[Icons];
+            var size = new byte[4];
+            for (int i = 0; i < Icons; i++)
+            {
+                at[i] = png.Position;
+                png.Read(size, 0, 4);
+                png.Position += BitConverter.ToInt32(size, 0);
+            }
         }
 
         internal static Stream Res(string n) => typeof(Data).Assembly.GetManifestResourceStream("HD2Hotkeys.data." + n)
@@ -65,12 +72,25 @@ namespace HD2Hotkeys
 
         public static Strat Find(string name) => name != null && byName.TryGetValue(name, out var s) ? s : null;
 
+        static MemoryStream Png(int id)
+        {
+            lock (png)
+            {
+                png.Position = at[id];
+                var size = new byte[4];
+                png.Read(size, 0, 4);
+                var all = new byte[BitConverter.ToInt32(size, 0)];
+                png.Read(all, 0, all.Length);
+                return new MemoryStream(all);
+            }
+        }
+
         [ThreadStatic] static Img big;
 
         /// <summary>認圖用的原圖（256×256）。每次都用同一塊記憶體，下次呼叫就會蓋掉，要留的話自己複製。</summary>
         public static unsafe Img Load(int id)
         {
-            using (var m = new MemoryStream(png[id]))
+            using (var m = Png(id))
             using (var f = new System.Drawing.Bitmap(m))
             {
                 if (big == null || big.W != f.Width || big.H != f.Height) big = new Img(f.Width, f.Height);

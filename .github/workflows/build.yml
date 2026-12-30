@@ -57,7 +57,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/install_test.ps1
           $r = Get-Content tests/private/install_result.txt -Encoding utf8
           if ($r -match '★' -or -not ($r -match '^結束')) { exit 1 }
-      - name: 從 1.1.2、1.3.0、1.3.1 和 1.3.2 更新並核對玩家設定
+      - name: 從 1.1.2、1.3.0、1.3.1、1.3.2 和 1.3.4 更新並核對玩家設定
         shell: pwsh
         env:
           HD2_TEST_HOST: ${{ runner.environment }}
@@ -77,6 +77,10 @@ jobs:
           Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.3.2/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old132.exe"
           if ((Get-FileHash "$env:RUNNER_TEMP/old132.exe").Hash -ne '1cbbed6f8dfa57a7dbd5a6ccbd97767b4f007d1bb114db61ac4b8cfb9313069c') { throw "1.3.2 檔案不符" }
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old132.exe" -SameTitle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Invoke-WebRequest https://github.com/sleepeeee/helldivers2-stratagem-hotkeys/releases/download/v1.3.4/HD2Hotkeys_Setup.exe -OutFile "$env:RUNNER_TEMP/old134.exe"
+          if ((Get-FileHash "$env:RUNNER_TEMP/old134.exe").Hash -ne '5378f603c36ec7384e2586f1a75c3601778bfe6f0c5db6ec46fe093ed9c31a5d') { throw "1.3.4 檔案不符" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/upgrade_test.ps1 -Old "$env:RUNNER_TEMP/old134.exe" -SameTitle
   e2e:
     name: 假遊戲視窗跑整套流程
     runs-on: windows-latest
@@ -116,7 +120,17 @@ jobs:
           {
             echo "下載下面的 \`HD2Hotkeys_Setup.exe\`，點兩下安裝。安裝步驟和注意事項看[首頁說明](https://github.com/$GITHUB_REPOSITORY#readme)。"
             echo
-            if [[ "$TAG" == "v1.3.4" ]]; then
+            if [[ "$TAG" == "v1.3.5" ]]; then
+              echo "### 玩遊戲時更省"
+              echo
+              echo "- 戰備選單開著時，處理器用量比 1.3.4 少約兩到三成。"
+              echo "- 開好以後，用不到的記憶體會還給 Windows，實際占用約少一半。"
+              echo "- 同一個戰備冷卻到一半時不用重新辨識，選單開著時只截一次圖。"
+              echo "- 功能和操作都沒有變。"
+              echo
+              echo "用兩段真遊戲錄影重跑，讀到的內容跟 1.3.4 完全一樣。數字是在測試用的 Windows 電腦上量的，這版還沒有在真遊戲量過幀率。"
+              echo
+            elif [[ "$TAG" == "v1.3.4" ]]; then
               echo "### 修好繁中畫面的戰備倒數"
               echo
               echo "- 繁中介面的秒數不再看錯。以前可能把 57 秒看成 7 秒，太早顯示「預計就緒」。"

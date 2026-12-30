@@ -62,5 +62,15 @@ namespace HD2Hotkeys
         [DllImport("gdi32")] public static extern bool DeleteDC(IntPtr dc);
         [DllImport("gdi32")] public static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint op);
         [DllImport("gdi32")] public static extern bool GdiFlush();
+        [DllImport("kernel32")] static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32")] static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+
+        /// <summary>開啟和做樣板時用過一次、之後不再用的記憶體還給 Windows。會再用到的，用到時 Windows 自己放回來。只在準備完時叫一次，不要一直叫。</summary>
+        public static void GiveBack()
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect();
+            SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+        }
     }
 }

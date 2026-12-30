@@ -366,6 +366,7 @@ static class E
                     Show(card);
                     var firstCard=Stopwatch.StartNew();
                     while(firstCard.ElapsedMilliseconds<5000 && !LogText().Contains("選戰備畫面：")) Thread.Sleep(20);
+                    Console.WriteLine("APP_LOG 測試在 " + DateTime.Now.AddMilliseconds(-firstCard.ElapsedMilliseconds).ToString("HH:mm:ss.fff") + " 放出選戰備畫面\n" + string.Join("\n", LogText().Split('\n').Select(l => "APP_LOG " + l.Trim())));
                     Console.WriteLine($"APP_START front={GetForegroundWindow()==game} card_ms={firstCard.ElapsedMilliseconds}");
                     if (GetForegroundWindow()!=game || !LogText().Contains("選戰備畫面："))
                         throw new InvalidOperationException("未確認前景偵測 " + LogText());
@@ -375,7 +376,7 @@ static class E
                         Show(first);
                         Thread.Sleep(1800);
                         app.Refresh();
-                        var start = app.TotalProcessorTime;
+                        var start = Cycles();
                         var watch = Stopwatch.StartNew();
                         long peak = 0;
                         for (int i = 0; i < 10; i++)
@@ -386,7 +387,7 @@ static class E
                             app.Refresh();
                             peak = Math.Max(peak, app.WorkingSet64);
                         }
-                        double cpu = (app.TotalProcessorTime - start).TotalMilliseconds / watch.Elapsed.TotalSeconds;
+                        double cpu = (Cycles() - start) / watch.Elapsed.TotalSeconds;
                         Console.WriteLine($"APP {name} cpu_ms/s={cpu:F2} peak_sample_MiB={peak/1048576.0:F1} private_MiB={app.PrivateMemorySize64/1048576.0:F1}");
                     }
                     // 量測以外才讀取快捷鍵自己的無障礙資訊，確認看見的確實是這一格的狀態與時間。
@@ -439,6 +440,24 @@ static class E
                 }
             }
         }
+    }
+
+    // Windows 的處理器時間一格是 15.6 毫秒，用量很小時看不出差別。改數處理器週期，再換算成毫秒。
+    [DllImport("kernel32")] static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+    [DllImport("kernel32")] static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
+    static double perMs;
+    static double Cycles()
+    {
+        if (perMs == 0)
+        {
+            QueryThreadCycleTime(new IntPtr(-2), out ulong a);
+            var w = Stopwatch.StartNew();
+            while (w.ElapsedMilliseconds < 200) { }
+            QueryThreadCycleTime(new IntPtr(-2), out ulong b);
+            perMs = (b-a)/w.Elapsed.TotalMilliseconds;
+        }
+        QueryProcessCycleTime(app.Handle, out ulong n);
+        return n/perMs;
     }
 
     static void Compare(string[] args)

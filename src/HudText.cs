@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 
 namespace HD2Hotkeys
 {
@@ -26,21 +27,22 @@ namespace HD2Hotkeys
         readonly Line[] lines = new Line[16];
         float[] strip;
         public void Forget() { Array.Clear(lines,0,lines.Length); strip = peak = null; }
-        readonly double[] row = new double[32 * 9];
+        readonly float[] row = new float[32 * 9];
         float[] peak;
         readonly List<int> runs = new List<int>();
-        static readonly Dictionary<string, double[]> samples = new Dictionary<string, double[]>();
-        static readonly double[][] digits;
-        static readonly double[][] softDigits;
+        
+        static readonly Set digits;
+        static readonly Set softDigits;
         static readonly double[] softDiagonals;
         static readonly string[] labels;
-        static readonly double[][] references, zh, zhDigits;
+        static readonly Set references, zh, zhDigits;
         static readonly string[] zhLabels = { "ZhCooldown", "ZhInbound", "ZhReady", "ZhActivating", "ZhImpact" };
         readonly double[] scores = new double[Math.Max(labels.Length,10)];
         bool small;
 
         static HudText()
         {
+            var samples = new Dictionary<string, double[]>(); // 只在準備時用
             using (var file = new StreamReader(Data.Res("hud.tsv")))
             {
                 string line;
@@ -53,13 +55,15 @@ namespace HD2Hotkeys
                     samples.Add(p[0], sample.Select(v => (v-avg)/norm).ToArray());
                 }
             }
-            digits = Enumerable.Range(0, 10).Select(i => samples[i.ToString()]).ToArray();
-            softDigits = digits.Select(Soften).ToArray();
-            softDiagonals = softDigits.Select(Diagonal).ToArray();
+            var sharp = Enumerable.Range(0, 10).Select(i => samples[i.ToString()]).ToArray();
+            var soft = sharp.Select(Soften).ToArray();
+            digits = new Set(sharp);
+            softDigits = new Set(soft);
+            softDiagonals = soft.Select(v => Diagonal(v.Select(q => (float)q).ToArray())).ToArray();
             labels = samples.Keys.Where(k => k.Length > 1 && !k.StartsWith("Zh",StringComparison.Ordinal)).ToArray();
-            references = labels.Select(k=>samples[k]).ToArray();
-            zh = zhLabels.Select(k => samples[k]).ToArray();
-            zhDigits = Enumerable.Range(0, 10).Select(i => samples["Zh"+i]).ToArray();
+            references = new Set(labels.Select(k=>samples[k]).ToArray());
+            zh = new Set(zhLabels.Select(k => samples[k]).ToArray());
+            zhDigits = new Set(Enumerable.Range(0, 10).Select(i => samples["Zh"+i]).ToArray());
         }
 
         // 字高很小時，一個螢幕像素會混到相鄰筆畫。以相同的低通濾波處理參照數字。
@@ -195,7 +199,7 @@ namespace HD2Hotkeys
                     int n = iy*W+col[i];
                     double u = weight[i];
                     double z = (strip[n]*(1-u)+strip[n+1]*u)*(1-v) + (strip[n+W]*(1-u)+strip[n+W+1]*u)*v;
-                    row[k++] = z;
+                    row[k++] = (float)z;
                     sum += z; sq += z*z;
                 }
             }
@@ -203,36 +207,43 @@ namespace HD2Hotkeys
             return norm < 100*cols*rows ? 0 : Math.Sqrt(norm);
         }
 
-        // 同一小塊筆畫依序和所有候選比對。共用輸入但各自累加，保留同分與浮點順序。
-        void Compare(double[][] templates, double norm)
+        // 每 4 個候選疊成一組，同一點的 4 個數一次乘完。
+        sealed class Set
         {
-            int n=templates[0].Length, d=0;
-            for (; d+3<templates.Length; d+=4)
+            public readonly int Count, Length;
+            public readonly Vector4[] V;
+            public Set(double[][] t)
             {
-                var a=templates[d]; var b=templates[d+1]; var c=templates[d+2]; var e=templates[d+3];
-                double p=0, q=0, r=0, s=0;
-                for (int j=0; j<n; j++)
+                Count = t.Length; Length = t[0].Length;
+                V = new Vector4[(Count+3)/4*Length];
+                for (int g=0, n=0; g<Count; g+=4)
+                    for (int j=0; j<Length; j++)
+                        V[n++] = new Vector4((float)t[g][j], g+1<Count ? (float)t[g+1][j] : 0, g+2<Count ? (float)t[g+2][j] : 0, g+3<Count ? (float)t[g+3][j] : 0);
+            }
+        }
+        unsafe void Compare(Set set, double norm)
+        {
+            int n = set.Length;
+            float scale = (float)(1/norm);
+            fixed (Vector4* start = set.V)
+            fixed (float* pixels = row)
+                for (int d=0; d<set.Count; d+=4)
                 {
-                    double v=row[j];
-                    p+=v*a[j]; q+=v*b[j]; r+=v*c[j]; s+=v*e[j];
+                    Vector4* t = start+d/4*n;
+                    Vector4 a = Vector4.Zero, b = Vector4.Zero;
+                    int j=0;
+                    for (; j+1<n; j+=2)
+                    {
+                        a += t[j]*pixels[j];
+                        b += t[j+1]*pixels[j+1];
+                    }
+                    if (j<n) a += t[j]*pixels[j];
+                    a = (a+b)*scale;
+                    scores[d]=a.X;
+                    if (d+1<set.Count) scores[d+1]=a.Y;
+                    if (d+2<set.Count) scores[d+2]=a.Z;
+                    if (d+3<set.Count) scores[d+3]=a.W;
                 }
-                scores[d]=p/norm; scores[d+1]=q/norm; scores[d+2]=r/norm; scores[d+3]=s/norm;
-            }
-            if (d+1<templates.Length)
-            {
-                var a=templates[d]; var b=templates[d+1];
-                double p=0, q=0;
-                for (int j=0; j<n; j++) { double v=row[j]; p+=v*a[j]; q+=v*b[j]; }
-                scores[d]=p/norm; scores[d+1]=q/norm;
-                d+=2;
-            }
-            if (d<templates.Length)
-            {
-                var a=templates[d];
-                double p=0;
-                for (int j=0;j<n;j++) p+=row[j]*a[j];
-                scores[d]=p/norm;
-            }
         }
 
         string Word(Line line)
@@ -257,57 +268,83 @@ namespace HD2Hotkeys
                 {
                     Compare(zh,norm);
                     double other=0;
-                    for(int i=0;i<zh.Length;i++) if (i!=line.ZhLabel) other=Math.Max(other,scores[i]);
-                    if (scores[line.ZhLabel]>(line.ZhLabel>1 ? .70 : .55) && scores[line.ZhLabel]-other>.10) return zhLabels[line.ZhLabel];
+                    for(int i=0;i<zh.Count;i++) if (i!=line.ZhLabel) other=Math.Max(other,scores[i]);
+                    if (scores[line.ZhLabel]>(line.ZhLabel>1 ? .70 : .55) && scores[line.ZhLabel]-other>.075) return zhLabels[line.ZhLabel];
                 }
             }
             line.LabelIndex=line.ZhLabel=-1;
-            double best = 0.63;
-            string label = "";
-            for (int dx = -4; dx <= 4; dx++)
-                for (int dy = -4; dy <= 4; dy++)
-                {
-                    double norm = Project(118.35+dx, 15.5+dy, 62.7, 19.38, 32, 9);
-                    if (norm == 0) continue;
-                    Compare(references,norm);
-                    for (int i = 0; i < labels.Length; i++)
-                    {
-                        double v = scores[i];
-                        if (v > best)
-                        {
-                            best=v; label=labels[i];
-                            line.LabelIndex=i; line.DX=dx; line.DY=dy;
-                        }
-                    }
-                }
-            if (label.Length > 0) return label;
+            // 遊戲的語言不會中途換。上次認到哪一種就先找哪一種，很清楚就不用再找另一種。
+            if (chinese)
+            {
+                string found = Translated(line, out double sure, out double apart);
+                if (sure >= .70 && apart > .10) return found;
+                string other = English(line);
+                return other.Length > 0 ? other : found;
+            }
+            string label = English(line);
+            return label.Length > 0 ? label : Translated(line, out _, out _);
+        }
+        bool chinese;
+
+        // 字的位置只差一兩點，分數是平緩變化的。左右先隔一點找，再細看最高的地方。上下差一點分數就掉很多，每一點都找。
+        delegate void Try(int dx, int dy);
+        static void Around(int wide, int high, Try test, Func<(int X, int Y)> top)
+        {
+            for (int dx = -wide; dx <= wide; dx += 2)
+                for (int dy = -high; dy <= high; dy++) test(dx, dy);
+            var at = top();
+            if (at.X > 99) return;
+            for (int dx = at.X-1; dx <= at.X+1; dx += 2)
+                for (int dy = at.Y-1; dy <= at.Y+1; dy++)
+                    if (Math.Abs(dx) <= wide && Math.Abs(dy) <= high) test(dx, dy);
+        }
+
+        string English(Line line)
+        {
+            double high = 0;
+            int top = -1, x = 100, y = 0;
+            Around(4, 4, (dx, dy) =>
+            {
+                double norm = Project(118.35+dx, 15.5+dy, 62.7, 19.38, 32, 9);
+                if (norm == 0) return;
+                Compare(references,norm);
+                for (int i = 0; i < labels.Length; i++)
+                    if (scores[i] > high) { high = scores[i]; top = i; x = dx; y = dy; }
+            }, () => (x, y));
+            if (high <= .63) return "";
+            line.LabelIndex = top; line.DX = x; line.DY = y;
+            chinese = false;
+            return labels[top];
+        }
+
+        string Translated(Line line, out double sure, out double apart)
+        {
             // 繁中「冷卻時間」和「抵達時間」寬度相同。看完整四字，不能只靠最後兩字。
             // 較短的「就緒」「啟動中」「著陸」右邊是空的，也用同樣寬度比，數字才不會被切一半去湊。
-            double margin = 0;
-            best = .52;
-            for (int dx = -5; dx <= 5; dx++)
-                for (int dy = -4; dy <= 4; dy++)
-                {
-                    double norm = Project(135+dx, 15+dy, 93.9, 22, 24, 7);
-                    if (norm == 0) continue;
-                    Compare(zh,norm);
-                    int top = 0;
-                    for (int i = 1; i < zh.Length; i++) if (scores[i] > scores[top]) top = i;
-                    if (scores[top] <= best || top > 1 && scores[top] < .70) continue;
-                    best = scores[top];
-                    label = zhLabels[top];
-                    line.ZhLabel=top; line.DX=dx; line.DY=dy;
-                    margin = 1;
-                    for (int i = 0; i < zh.Length; i++) if (i != top) margin = Math.Min(margin, best-scores[i]);
-                }
-            if (margin > .075) return label;
-            line.ZhLabel=-1;
-            return "";
+            double high = 0, margin = 0;
+            int label = -1, x = 100, y = 0;
+            Around(5, 4, (dx, dy) =>
+            {
+                double norm = Project(135+dx, 15+dy, 93.9, 22, 24, 7);
+                if (norm == 0) return;
+                Compare(zh,norm);
+                int top = 0;
+                for (int i = 1; i < zh.Count; i++) if (scores[i] > scores[top]) top = i;
+                if (scores[top] <= high) return;
+                high = scores[top]; label = top; x = dx; y = dy;
+                margin = 1;
+                for (int i = 0; i < zh.Count; i++) if (i != top) margin = Math.Min(margin, high-scores[i]);
+            }, () => (x, y));
+            sure = high; apart = margin;
+            if (margin <= .075 || high <= (label > 1 ? .70 : .52)) { sure = apart = 0; return ""; }
+            line.ZhLabel = label; line.DX = x; line.DY = y;
+            chinese = true;
+            return zhLabels[label];
         }
 
         // 小字的筆畫只剩一兩個像素。比較左右兩側的明暗在上下半部如何變化，
         // 例如 5 在左下有開口，6 沒有。扣除同列背景後再和整個字的對比一起歸一化。
-        static double Diagonal(double[] pixels)
+        static double Diagonal(float[] pixels)
         {
             double diff = 0;
             for (int i=0; i<3; i++)

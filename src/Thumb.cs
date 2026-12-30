@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -18,7 +17,7 @@ namespace HD2Hotkeys
                 b.BeginInit();
                 b.CacheOption = BitmapCacheOption.OnLoad;
                 b.DecodePixelWidth = 128; // 介面最大 62 點，螢幕放大到 200% 也清楚
-                b.StreamSource = new MemoryStream(png[s.Icon]);
+                b.StreamSource = Png(s.Icon);
                 b.EndInit();
                 b.Freeze();
                 thumbs[s.Icon] = b;
